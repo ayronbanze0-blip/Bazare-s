@@ -1,5 +1,6 @@
 'use strict';
 
+const manoSoko = require('../services/manoSoko');
 const jwt = require('jsonwebtoken');
 const logger = require('../utils/logger');
 const { sanitize } = require('../utils/helpers');
@@ -178,7 +179,7 @@ const setupSocket = (io) => {
                 select: { text: true, fromBot: true }
               });
               const history = recent.reverse().map(m => ({ text: m.text, fromBot: m.fromBot }));
-              const reply = await aiSvc.bazarBotReply(text, history);
+              const reply = await manoSoko.reply(userId, text, history);
               const botMessage = await prisma.message.create({
                 data: { chatId, senderId: botId, text: reply.text, fromBot: true },
                 include: { sender: { select: { id: true, name: true, avatarUrl: true } } }
