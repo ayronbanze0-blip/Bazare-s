@@ -135,6 +135,7 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
+app.use('/api', require('./services/adminBot').medir);
 app.use('/api', apiLimiter);
 
 // ─── Routes ────────────────────────────────────────────────────────
