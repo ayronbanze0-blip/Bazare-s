@@ -51,6 +51,8 @@ router.use('/learn', require('./learnRoutes'));
 router.use('/ads', require('./adRoutes'));
 router.use('/pro', require('./proRoutes'));
 router.use('/boosts', require('./boostRoutes'));
+router.use('/erros-app', require('./errosAppRoutes'));
+router.use('/soko-verification', require('./sokoVerificationRoutes'));
 router.use('/admin-bot', require('./adminBotRoutes'));
 router.use('/jobs', require('./jobRoutes'));
 router.use('/polls', require('./pollRoutes'));
