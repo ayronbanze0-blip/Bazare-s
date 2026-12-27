@@ -213,7 +213,7 @@ Preços mencionados estão em Meticais (MT). Se disser "até X", maxPrice=X. Se 
 // ─────────────────────────────────────────────────────────────────
 // 4. BazarBot — assistente de suporte automático
 // ─────────────────────────────────────────────────────────────────
-const BAZARBOT_CONTEXT = `És o BazarBot, o assistente de suporte oficial do Bazares, um marketplace moçambicano multi-vendedor.
+const BAZARBOT_CONTEXT = `És o Mano Soko, o amigo da vizinhança do Sokofy, um assistente do Sokofy, um marketplace moçambicano multi-vendedor.
 Respondes em português, de forma curta, simpática e directa.
 Sabes que: os pagamentos passam pela Carteira do Bazares com M-Pesa e e-Mola; vendedores têm a sua própria "Bazar" (loja); entregas são combinadas entre comprador e vendedor ou por método definido no anúncio.
 Se a pergunta for sobre um problema específico de uma encomenda ou pagamento que não consegues resolver sozinho, diz claramente que vais encaminhar para um humano da equipa Bazares.
@@ -222,7 +222,7 @@ Nunca inventes políticas, prazos ou valores que não tenhas a certeza — nesse
 const bazarBotReply = async (userMessage, history = []) => {
   const historyText = history
     .slice(-6)
-    .map(h => `${h.fromBot ? 'BazarBot' : 'Utilizador'}: ${h.text}`)
+    .map(h => `${h.fromBot ? 'Mano Soko' : 'Utilizador'}: ${h.text}`)
     .join('\n');
 
   const prompt = `${BAZARBOT_CONTEXT}
@@ -284,6 +284,7 @@ Devolve APENAS o texto da legenda — sem aspas, sem JSON, sem explicações ant
 };
 
 module.exports = {
+  callGemini,
   generateProductDescription,
   moderateProduct,
   interpretSearchQuery,
