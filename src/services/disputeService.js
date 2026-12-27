@@ -132,7 +132,9 @@ const resolveDispute = async (admin, disputeId, body) => {
 
     // Ajusta comissão e vendas do vendedor na proporção do reembolso
     const ratio = refundAmount / order.total;
-    const feeBack = V.round2((order.feeAmount || 0) * ratio);
+    // Só devolve comissão que foi mesmo lançada na venda (a registada no papel não conta).
+    const venda = await tx.transaction.findFirst({ where: { orderId: order.id, type: 'VENDA' }, select: { fee: true } });
+    const feeBack = V.round2((venda?.fee || 0) * ratio);
     const bazar = await tx.bazar.findUnique({ where: { id: order.bazarId }, select: { pendingFees: true } });
     const dec = Math.min(bazar ? bazar.pendingFees : 0, feeBack);
     await tx.bazar.update({ where: { id: order.bazarId }, data: { pendingFees: { decrement: dec }, totalSales: { decrement: refundAmount } } });

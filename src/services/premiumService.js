@@ -30,9 +30,12 @@ const PREMIUM_PRICE_MT = (() => {
 // porque 0 é falsy. Isto silenciava PREMIUM_FEE_RATE=0 no Render.
 const PREMIUM_FEE_RATE = (() => {
   const v = parseFloat(process.env.PREMIUM_FEE_RATE);
-  return Number.isNaN(v) ? 0 : v;
+  return Number.isNaN(v) ? 2 : v;
 })();
 const PREMIUM_PERIOD_DAYS = 30;
+// Plano anual: paga 10 meses, recebe 365 dias.
+const PREMIUM_ANNUAL_PRICE_MT = PREMIUM_PRICE_MT * 10;
+const periodFor = (amount) => (amount >= PREMIUM_ANNUAL_PRICE_MT && PREMIUM_PRICE_MT > 0 ? 365 : PREMIUM_PERIOD_DAYS);
 
 // ─── Estado efectivo de premium (fonte de verdade = premiumExpiresAt) ─
 // Um user.isPremium=true "stale" (expirou mas ainda não foi rebaixado
@@ -132,6 +135,8 @@ module.exports = {
   PREMIUM_PRICE_MT,
   PREMIUM_FEE_RATE,
   PREMIUM_PERIOD_DAYS,
+  PREMIUM_ANNUAL_PRICE_MT,
+  periodFor,
   isActive,
   downgradeIfExpired,
   activateOrExtend,

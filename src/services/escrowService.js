@@ -369,7 +369,6 @@ async function release(sellerId, orderId, rawCode) {
       });
       if (claim.count === 0) throw new AlreadyHandled();
       const money = await settleTx(tx, order, { platformAdminId });
-      await tx.order.update({ where: { id: orderId }, data: { feeAmount: money.fee } });
       await tx.orderStatusHistory.create({ data: { orderId, status: 'ENTREGUE', actorId: sellerId, actorRole: 'seller', note: 'Concluído — código validado, dinheiro libertado' } });
       return money;
     }, { timeout: 15000, maxWait: 8000 });
@@ -510,7 +509,6 @@ async function resolveFrozen(admin, dispute, order, decision, resolution, body) 
       });
       if (claim.count === 0) throw conflictErr('O estado da encomenda mudou entretanto.', 'ORDER_STATE_CHANGED');
       const money = await settleTx(tx, order, { refund, platformAdminId });
-      await tx.order.update({ where: { id: order.id }, data: { feeAmount: money.fee } });
     }
     await tx.orderStatusHistory.create({
       data: { orderId: order.id, status: full ? 'CANCELADA' : 'ENTREGUE', actorId: admin.id, actorRole: 'admin', note: `Disputa resolvida — ${full ? 'reembolso total ao comprador' : refund > 0 ? `reembolso parcial de ${fmt(refund)} MT` : 'dinheiro libertado ao vendedor'}` }
