@@ -14,7 +14,6 @@ router.put('/me', authenticate, uploadLimiter, upload.single('avatar'), ctrl.upd
 router.put('/me/cover', authenticate, uploadLimiter, upload.single('cover'), ctrl.updateCover);
 router.put('/me/password', authenticate, accountSecurityLimiter, ctrl.changePassword);
 router.put('/me/onboarding', authenticate, ctrl.onboarding);
-router.post('/me/request-verification', authenticate, socialWriteLimiter, ctrl.requestVerification);
 router.delete('/me', authenticate, accountSecurityLimiter, ctrl.deleteAccount);
 router.post('/:id/thumb', authenticate, socialWriteLimiter, ctrl.sendThumb);
 router.post('/:id/block', authenticate, socialWriteLimiter, blockCtrl.block);
@@ -40,5 +39,8 @@ router.get('/:id/products', optionalAuth, browse.userProducts);
 router.get('/:id/followers', optionalAuth, browse.userFollowers);
 router.get('/:id/following', authenticate, browse.userFollowing);
 router.get('/:id', optionalAuth, ctrl.publicProfile);
+
+// Pedido gratuito antigo: agora a verificação é paga (POST /api/verification).
+router.post('/me/request-verification', authenticate, (req, res) => res.status(400).json({ success: false, message: 'Pede a verificação na página /verificacao.' }));
 
 module.exports = router;
