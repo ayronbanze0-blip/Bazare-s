@@ -12,6 +12,8 @@ datasource db {
 // ─────────────────────────────────────────────
 model User {
   proUntil          DateTime?
+  sokoVerifiedUntil  DateTime?
+  sokoVerifiedPedido String?
   id                String    @id @default(uuid())
   name              String
   email             String    @unique
