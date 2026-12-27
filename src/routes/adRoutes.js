@@ -25,9 +25,13 @@ const run = (fn) => (req, res) => fn(req, res).catch((e) => {
 // Público: um anúncio activo ao acaso; conta a impressão.
 router.get('/serve', run(async (req, res) => {
   const where = { status: 'APROVADA', endsAt: { gt: new Date() } };
-  const n = await prisma.adCampaign.count({ where });
-  if (!n) return ok(res, { ad: null });
-  const ad = await prisma.adCampaign.findFirst({ where, skip: Math.floor(Math.random() * n), select: { id: true, title: true, text: true, link: true, imageUrl: true } });
+  // Sem zona = o país inteiro. Com zona, só vê quem tem essa cidade na localização.
+  const norm = (v) => String(v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const aqui = norm(req.query.zone);
+  const activos = await prisma.adCampaign.findMany({ where, take: 500, select: { id: true, zone: true } });
+  const podem = activos.filter((a) => !a.zone || aqui.includes(norm(a.zone)));
+  if (!podem.length) return ok(res, { ad: null });
+  const ad = await prisma.adCampaign.findUnique({ where: { id: podem[Math.floor(Math.random() * podem.length)].id }, select: { id: true, title: true, text: true, link: true, imageUrl: true } });
   if (ad) await prisma.adCampaign.updateMany({ where: { id: ad.id }, data: { views: { increment: 1 } } });
   ok(res, { ad });
 }));
@@ -48,7 +52,7 @@ router.get('/', authenticate, run(async (req, res) => {
 // Aceita JSON, ou multipart com uma foto (campo "image"). Um vídeo vem como videoJobId de /media/video/process.
 router.post('/', authenticate, walletMoneyLimiter, uploadLimiter, uploadSvc.upload.single('image'), run(async (req, res) => {
   const b = req.body, days = Math.floor(Number(b.days));
-  const data = { ownerId: req.user.id, title: txt(b.title, 80), text: txt(b.text, 200), link: url(b.link), imageUrl: b.imageUrl ? url(b.imageUrl) : null, days };
+  const data = { ownerId: req.user.id, title: txt(b.title, 80), text: txt(b.text, 200), link: url(b.link), zone: txt(b.zone, 40) || null, imageUrl: b.imageUrl ? url(b.imageUrl) : null, days };
   if (!b.pedidoId || !data.title || !data.text || !data.link || !(days >= 1 && days <= 30)) return badRequest(res, 'Verifica os campos (link https, 1 a 30 dias).');
   const admin = await wallet.getPlatformAdmin(prisma);
   const amount = days * DIA;

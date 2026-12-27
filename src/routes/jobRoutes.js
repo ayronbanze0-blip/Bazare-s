@@ -67,6 +67,7 @@ router.post('/', authenticate, run(async (req, res) => {
   const max = (await pro.isPro(prisma, req.user.id)) ? 20 : MAX_ACTIVAS;
   if (activas >= max) return badRequest(res, `Só podes ter ${max} vagas activas.`);
   const job = await prisma.job.create({ data: { ...data, expiresAt: new Date(Date.now() + 30 * 864e5) } });
+  require('../services/manoSoko').avisarVaga(job).catch((e) => logger.error(`[ManoSoko] ${e.message}`));
   created(res, { id: job.id });
 }));
 
