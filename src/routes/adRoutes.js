@@ -22,6 +22,12 @@ const run = (fn) => (req, res) => fn(req, res).catch((e) => {
   return serverError(res);
 });
 
+// Dia em Maputo (UTC+2), no formato AAAA-MM-DD.
+const dia = (atras = 0) => new Date(Date.now() + 2 * 36e5 - atras * 864e5).toISOString().slice(0, 10);
+// A estatística nunca pode impedir o anúncio de ser mostrado ou aberto.
+const contarDia = (adId, campo) => prisma.adDaily.upsert({ where: { adId_day: { adId, day: dia() } }, create: { adId, day: dia(), [campo]: 1 }, update: { [campo]: { increment: 1 } } })
+  .catch((e) => logger.warn(`[Ads] contagem diária: ${e.message}`));
+
 // Público: um anúncio activo ao acaso; conta a impressão.
 router.get('/serve', run(async (req, res) => {
   const where = { status: 'APROVADA', endsAt: { gt: new Date() } };
@@ -33,11 +39,13 @@ router.get('/serve', run(async (req, res) => {
   if (!podem.length) return ok(res, { ad: null });
   const ad = await prisma.adCampaign.findUnique({ where: { id: podem[Math.floor(Math.random() * podem.length)].id }, select: { id: true, title: true, text: true, link: true, imageUrl: true } });
   if (ad) await prisma.adCampaign.updateMany({ where: { id: ad.id }, data: { views: { increment: 1 } } });
+  if (ad) await contarDia(ad.id, 'views');
   ok(res, { ad });
 }));
 
 router.post('/:id/click', run(async (req, res) => {
-  await prisma.adCampaign.updateMany({ where: { id: req.params.id, status: 'APROVADA' }, data: { clicks: { increment: 1 } } });
+  const c = await prisma.adCampaign.updateMany({ where: { id: req.params.id, status: 'APROVADA' }, data: { clicks: { increment: 1 } } });
+  if (c.count) await contarDia(req.params.id, 'clicks');
   ok(res);
 }));
 
@@ -46,7 +54,9 @@ router.get('/', authenticate, run(async (req, res) => {
     prisma.adCampaign.findMany({ where: { ownerId: req.user.id }, orderBy: { createdAt: 'desc' } }),
     req.user.role === 'ADMIN' ? prisma.adCampaign.findMany({ where: { status: 'PENDENTE' }, orderBy: { createdAt: 'asc' } }) : []
   ]);
-  ok(res, { mine, pending, pricePerDay: DIA });
+  const daily = await prisma.adDaily.groupBy({ by: ['day'], where: { adId: { in: mine.map((a) => a.id) }, day: { gte: dia(29) } }, _sum: { views: true, clicks: true }, orderBy: { day: 'asc' } })
+    .catch((e) => { logger.warn(`[Ads] resumo diário: ${e.message}`); return []; });
+  ok(res, { mine, pending, pricePerDay: DIA, daily: daily.map((x) => ({ day: x.day, views: x._sum.views || 0, clicks: x._sum.clicks || 0 })) });
 }));
 
 // Aceita JSON, ou multipart com uma foto (campo "image"). Um vídeo vem como videoJobId de /media/video/process.

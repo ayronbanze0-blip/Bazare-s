@@ -4,11 +4,22 @@ const router = require('express').Router();
 const prisma = require('../config/database');
 const wallet = require('../services/walletService');
 const { authenticate } = require('../middleware/auth');
-const { created, badRequest, notFound, conflict, serverError } = require('../utils/response');
+const { ok, created, badRequest, notFound, conflict, serverError } = require('../utils/response');
 const pro = require('../services/proService');
 const logger = require('../utils/logger');
 
 const PACOTES = { 1: 50, 3: 120, 7: 250 }; // dias: MT
+
+// Histórico das promoções de quem tem sessão.
+router.get('/', authenticate, async (req, res) => {
+  try {
+    const boosts = await prisma.boost.findMany({ where: { userId: req.user.id }, orderBy: { createdAt: 'desc' }, take: 30, select: { id: true, productId: true, days: true, paid: true, endsAt: true, createdAt: true } });
+    return ok(res, { boosts });
+  } catch (e) {
+    logger.error(`[Boost] ${e.message}`);
+    return serverError(res);
+  }
+});
 
 router.post('/', authenticate, async (req, res) => {
   try {
