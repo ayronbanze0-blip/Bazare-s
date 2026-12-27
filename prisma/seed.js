@@ -77,7 +77,7 @@ async function main() {
     );
     const bot = await prisma.user.create({
       data: {
-        name: 'BazarBot',
+        name: 'Mano Soko',
         email: botEmail,
         passwordHash: botPasswordHash,
         role: 'ADMIN',

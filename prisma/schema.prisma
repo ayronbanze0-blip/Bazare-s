@@ -2347,6 +2347,7 @@ model LearnPurchase {
 }
 
 model AdCampaign {
+  zone      String?
   id        String    @id @default(uuid())
   pedidoId  String    @unique
   ownerId   String
@@ -2363,4 +2364,11 @@ model AdCampaign {
   createdAt DateTime  @default(now())
   @@index([status, endsAt])
   @@index([ownerId])
+}
+
+model AlertaVaga {
+  userId    String   @id
+  termo     String?
+  zone      String?
+  createdAt DateTime @default(now())
 }
