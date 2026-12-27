@@ -2374,3 +2374,13 @@ model AlertaVaga {
   zone      String?
   createdAt DateTime @default(now())
 }
+
+// Visualizações e cliques de cada anúncio por dia (hora de Maputo), para o gráfico do painel.
+model AdDaily {
+  adId   String
+  day    String
+  views  Int    @default(0)
+  clicks Int    @default(0)
+
+  @@id([adId, day])
+}
