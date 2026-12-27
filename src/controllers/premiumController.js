@@ -36,6 +36,7 @@ const myStatus = async (req, res) => {
       premiumSince: user.premiumSince,
       premiumExpiresAt: user.premiumExpiresAt,
       price: premiumService.PREMIUM_PRICE_MT,
+      annualPrice: premiumService.PREMIUM_ANNUAL_PRICE_MT,
       feeRate: premiumService.PREMIUM_FEE_RATE
     });
   } catch (err) {
@@ -76,7 +77,7 @@ const subscribe = async (req, res) => {
       logger.warn(`[Premium.subscribe] STK push ${inFlight.id} expirado automaticamente (${Math.round(ageMs / 60000)} min sem resposta).`);
     }
 
-    const amount = premiumService.PREMIUM_PRICE_MT;
+    const amount = req.body.plan === 'anual' ? premiumService.PREMIUM_ANNUAL_PRICE_MT : premiumService.PREMIUM_PRICE_MT;
     const sourceId = `premium-${req.user.id}-${Date.now()}`;
     const pending = await prisma.premiumSubscription.create({
       data: { userId: req.user.id, amount, status: 'PROCESSANDO', msisdn }

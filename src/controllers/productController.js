@@ -770,12 +770,13 @@ const pin = async (req, res) => {
     });
     if (!product) return notFound(res, 'Produto não encontrado ou inactivo.');
 
-    const featuredUntil = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const pagos = (await prisma.boost.findMany({ where: { userId: req.user.id, endsAt: { gt: new Date() } }, select: { productId: true } })).map((b) => b.productId);
+    const featuredUntil = new Date(Math.max(Date.now() + 24 * 60 * 60 * 1000, pagos.includes(product.id) ? product.featuredUntil?.getTime() || 0 : 0));
 
     await prisma.$transaction([
       // Só pode haver 1 destaque activo por vendedor de cada vez.
       prisma.product.updateMany({
-        where: { sellerId: req.user.id, featured: true, id: { not: product.id } },
+        where: { sellerId: req.user.id, featured: true, id: { notIn: [product.id, ...pagos] } },
         data: { featured: false, featuredUntil: null }
       }),
       prisma.product.update({
@@ -798,6 +799,7 @@ const unpin = async (req, res) => {
       where: { id: req.params.id, sellerId: req.user.id }
     });
     if (!product) return notFound(res, 'Produto não encontrado.');
+    if (await prisma.boost.findFirst({ where: { productId: product.id, endsAt: { gt: new Date() } } })) return badRequest(res, 'Este produto tem uma promoção paga activa.');
 
     await prisma.product.update({
       where: { id: product.id },

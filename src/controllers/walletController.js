@@ -378,7 +378,7 @@ const handleLatePremium = async (subscription, reference, event) => {
         data: { status: 'PAGA', paidAt: new Date(), failReason: null }
       });
       if (claim.count === 0) return null;
-      const end = await premiumService.activateOrExtend(tx, subscription.userId);
+      const end = await premiumService.activateOrExtend(tx, subscription.userId, premiumService.periodFor(subscription.amount));
       await tx.premiumSubscription.update({ where: { id: subscription.id }, data: { periodEnd: end, periodStart: new Date() } });
       return end;
     });
@@ -468,7 +468,7 @@ const zumboPayWebhook = async (req, res) => {
           });
           if (claim.count === 0) return null;
 
-          const end = await premiumService.activateOrExtend(tx, subscription.userId);
+          const end = await premiumService.activateOrExtend(tx, subscription.userId, premiumService.periodFor(subscription.amount));
           await tx.premiumSubscription.update({
             where: { id: subscription.id },
             data: { periodEnd: end, periodStart: new Date() }

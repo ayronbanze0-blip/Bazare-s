@@ -458,7 +458,7 @@ const updateStatus = async (req, res) => {
         const orderItems = await tx.orderItem.findMany({ where: { orderId: order.id } });
         const itemsLabel = orderItems.map(i => `${i.name} ×${i.qty}`).join(', ') || order.id;
 
-        await tx.order.update({ where: { id: order.id }, data: { feeAmount: fee } });
+        // order.feeAmount (2%) fica registado só "no papel": não entra em pendingFees.
         await tx.bazar.update({
           where: { id: order.bazarId },
           data: { pendingFees: { increment: fee }, totalSales: { increment: order.total } }
