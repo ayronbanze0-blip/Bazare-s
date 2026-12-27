@@ -1,5 +1,6 @@
 'use strict';
 
+const manoSoko = require('../services/manoSoko');
 const { ok, created, badRequest, forbidden, notFound, serverError } = require('../utils/response');
 const { sanitize } = require('../utils/helpers');
 const notifSvc = require('../services/notificationService');
@@ -32,7 +33,7 @@ const getBazarBotUserId = async () => {
 const getBazarBotChat = async (req, res) => {
   try {
     const botId = await getBazarBotUserId();
-    if (!botId) return notFound(res, 'BazarBot ainda não está configurado. Corre "npm run db:seed" para criar a conta do BazarBot.');
+    if (!botId) return notFound(res, 'Mano Soko ainda não está configurado. Corre "npm run db:seed" para criar a conta do Mano Soko.');
 
     const [userAId, userBId] = [req.user.id, botId].sort();
     let chat = await prisma.chat.findUnique({
@@ -58,7 +59,7 @@ const getBazarBotChat = async (req, res) => {
           data: {
             chatId: chat.id,
             senderId: botId,
-            text: 'Olá! Sou o BazarBot 🤖 Posso ajudar com dúvidas sobre pagamentos, entregas, a tua Carteira ou como usar o Bazares. Em que posso ajudar?',
+            text: 'Olá! Sou o Mano Soko, o teu amigo da vizinhança. Procuro vagas, produtos e eventos. Experimenta: "avisa-me de vagas de motorista em Maputo".',
             fromBot: true
           }
         });
@@ -310,7 +311,7 @@ const sendMessage = async (req, res) => {
           });
           const history = recent.reverse().map(m => ({ text: m.text, fromBot: m.fromBot }));
 
-          const reply = await aiSvc.bazarBotReply(text, history);
+          const reply = await manoSoko.reply(req.user.id, text, history);
           const botMessage = await prisma.message.create({
             data: { chatId, senderId: botId, text: reply.text, fromBot: true },
             include: { sender: { select: { id: true, name: true, avatarUrl: true } } }
