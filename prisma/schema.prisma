@@ -2248,6 +2248,8 @@ model Job {
   description  String
   zone         String
   contract     String
+  featuredUntil    DateTime?
+  featuredPedidoId String?
   status       String   @default("ACTIVA")
   expiresAt    DateTime
   createdAt    DateTime @default(now())
