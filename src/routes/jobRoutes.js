@@ -8,6 +8,9 @@ const { sanitize } = require('../utils/helpers');
 const logger = require('../utils/logger');
 
 const pro = require('../services/proService');
+const wallet = require('../services/walletService');
+const { walletMoneyLimiter } = require('../middleware/rateLimiter');
+const DESTAQUE = { 3: 100, 7: 200, 15: 350 }; // dias: MT
 const MAX_ACTIVAS = 5; // trava spam, já que publicar é grátis
 const ESTADOS = ['VISTA', 'PRE_SELECIONADA', 'ACEITE', 'RECUSADA'];
 const txt = (v, max) => sanitize(String(v || '')).trim().slice(0, max);
@@ -19,12 +22,41 @@ const run = (fn) => (req, res) => fn(req, res).catch((e) => {
 
 router.get('/', run(async (req, res) => {
   const zone = txt(req.query.zone, 60);
-  const jobs = await prisma.job.findMany({
-    where: { status: 'ACTIVA', expiresAt: { gt: new Date() }, ...(zone && { zone: { contains: zone, mode: 'insensitive' } }) },
-    orderBy: { createdAt: 'desc' }, take: 50,
-    select: { id: true, company: true, title: true, description: true, zone: true, contract: true }
-  });
-  ok(res, { jobs });
+  const now = new Date();
+  const where = { status: 'ACTIVA', expiresAt: { gt: now }, ...(zone && { zone: { contains: zone, mode: 'insensitive' } }) };
+  const select = { id: true, company: true, title: true, description: true, zone: true, contract: true };
+  const top = await prisma.job.findMany({ where: { ...where, featuredUntil: { gt: now } }, orderBy: { featuredUntil: 'desc' }, take: 10, select });
+  const rest = await prisma.job.findMany({ where: { ...where, id: { notIn: top.map((x) => x.id) } }, orderBy: { createdAt: 'desc' }, take: 50 - top.length, select });
+  ok(res, { jobs: [...top.map((x) => ({ ...x, featured: true })), ...rest], featurePrices: DESTAQUE });
+}));
+
+// Destaque pago pela carteira. Candidatar-se continua grátis.
+router.post('/:id/feature', authenticate, walletMoneyLimiter, run(async (req, res) => {
+  const days = Number(req.body.days), amount = DESTAQUE[days], key = txt(req.body.pedidoId, 60);
+  if (!amount || !key) return badRequest(res, 'Pacote inválido.');
+  const job = await prisma.job.findFirst({ where: { id: req.params.id, employerId: req.user.id, status: 'ACTIVA', expiresAt: { gt: new Date() } } });
+  if (!job) return notFound(res, 'Vaga indisponível.');
+  const pid = `${req.user.id}:${key}`;
+  if (job.featuredPedidoId === pid) return ok(res, { featuredUntil: job.featuredUntil });
+  const admin = await wallet.getPlatformAdmin(prisma);
+  const until = new Date(Math.max(Date.now(), job.featuredUntil?.getTime() || 0) + days * 864e5);
+  try {
+    await prisma.$transaction(async (tx) => {
+      // Só actualiza se ninguém mexeu entretanto: evita cobrar duas vezes em pedidos simultâneos.
+      const r = await tx.job.updateMany({
+        where: { id: job.id, status: 'ACTIVA', featuredUntil: job.featuredUntil },
+        data: { featuredUntil: until, featuredPedidoId: pid, expiresAt: until > job.expiresAt ? until : job.expiresAt }
+      });
+      if (!r.count) throw Object.assign(new Error('Pedido simultâneo'), { code: 'P2002' });
+      const ref = { amount, referenceType: 'JOB_FEATURE', referenceId: job.id };
+      await wallet.debit(tx, { ...ref, userId: req.user.id, type: 'DEBITO_PROMOCAO', description: `Vaga em destaque (${days} dias): ${job.title}` });
+      await wallet.credit(tx, { ...ref, userId: admin.id, type: 'CREDITO_PROMOCAO', description: `Sokofy Jobs: ${job.title}` });
+    });
+  } catch (e) {
+    if (e instanceof wallet.InsufficientFundsError) return badRequest(res, 'Saldo insuficiente na carteira.');
+    throw e;
+  }
+  ok(res, { featuredUntil: until });
 }));
 
 router.post('/', authenticate, run(async (req, res) => {

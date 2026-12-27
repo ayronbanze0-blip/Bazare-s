@@ -8,6 +8,8 @@ const { walletMoneyLimiter } = require('../middleware/rateLimiter');
 const { ok, created, badRequest, conflict, serverError } = require('../utils/response');
 const { sanitize } = require('../utils/helpers');
 const logger = require('../utils/logger');
+const uploadSvc = require('../services/uploadService');
+const { uploadLimiter } = require('../middleware/rateLimiter');
 
 const DIA = Number(process.env.ADS_PRICE_DAY_MT) || 200;
 const txt = (v, max) => sanitize(String(v || '')).trim().slice(0, max);
@@ -15,6 +17,7 @@ const url = (v) => { try { const u = new URL(String(v)); return u.protocol === '
 const run = (fn) => (req, res) => fn(req, res).catch((e) => {
   if (e instanceof wallet.InsufficientFundsError) return badRequest(res, 'Saldo insuficiente.');
   if (e.code === 'P2002') return conflict(res, 'Este pedido já foi enviado.');
+  if (e.user) return badRequest(res, e.message);
   logger.error(`[Ads] ${e.message}`);
   return serverError(res);
 });
@@ -42,18 +45,39 @@ router.get('/', authenticate, run(async (req, res) => {
   ok(res, { mine, pending, pricePerDay: DIA });
 }));
 
-router.post('/', authenticate, walletMoneyLimiter, run(async (req, res) => {
+// Aceita JSON, ou multipart com uma foto (campo "image"). Um vídeo vem como videoJobId de /media/video/process.
+router.post('/', authenticate, walletMoneyLimiter, uploadLimiter, uploadSvc.upload.single('image'), run(async (req, res) => {
   const b = req.body, days = Math.floor(Number(b.days));
   const data = { ownerId: req.user.id, title: txt(b.title, 80), text: txt(b.text, 200), link: url(b.link), imageUrl: b.imageUrl ? url(b.imageUrl) : null, days };
   if (!b.pedidoId || !data.title || !data.text || !data.link || !(days >= 1 && days <= 30)) return badRequest(res, 'Verifica os campos (link https, 1 a 30 dias).');
   const admin = await wallet.getPlatformAdmin(prisma);
   const amount = days * DIA;
-  await prisma.$transaction(async (tx) => {
-    const c = await tx.adCampaign.create({ data: { ...data, paid: amount, pedidoId: `${req.user.id}:${txt(b.pedidoId, 60)}` } });
-    const ref = { amount, referenceType: 'AD', referenceId: c.id };
-    await wallet.debit(tx, { ...ref, userId: req.user.id, type: 'DEBITO_PROMOCAO', description: `Sokofy Ads: ${c.title}` });
-    await wallet.credit(tx, { ...ref, userId: admin.id, type: 'CREDITO_PROMOCAO', description: `Campanha: ${c.title}` });
-  });
+  // O media fica em imageUrl (sem migração); o frontend reconhece o vídeo pelo endereço.
+  let foto = null;
+  if (req.file) {
+    foto = (await uploadSvc.uploadMany([req.file], 'bazares/ads'))[0];
+    if (!foto.ok) return badRequest(res, foto.error || 'Não foi possível guardar a imagem.');
+    data.imageUrl = foto.url;
+  }
+  try {
+    await prisma.$transaction(async (tx) => {
+      if (b.videoJobId) {
+        // Só um vídeo seu, já processado e ainda por usar.
+        const where = { id: String(b.videoJobId), userId: req.user.id, status: 'DONE', consumedAt: null };
+        const job = await tx.videoJob.findFirst({ where });
+        const usado = job?.resultUrl && (await tx.videoJob.updateMany({ where, data: { consumedAt: new Date() } })).count;
+        if (!usado) throw Object.assign(new Error('Vídeo indisponível. Envie-o outra vez.'), { user: true });
+        data.imageUrl = job.resultUrl;
+      }
+      const c = await tx.adCampaign.create({ data: { ...data, paid: amount, pedidoId: `${req.user.id}:${txt(b.pedidoId, 60)}` } });
+      const ref = { amount, referenceType: 'AD', referenceId: c.id };
+      await wallet.debit(tx, { ...ref, userId: req.user.id, type: 'DEBITO_PROMOCAO', description: `Sokofy Ads: ${c.title}` });
+      await wallet.credit(tx, { ...ref, userId: admin.id, type: 'CREDITO_PROMOCAO', description: `Campanha: ${c.title}` });
+    });
+  } catch (e) {
+    if (foto) await uploadSvc.deleteFromCloud(foto.publicId).catch(() => {});
+    throw e;
+  }
   created(res, {});
 }));
 
