@@ -11,6 +11,7 @@ datasource db {
 // USERS
 // ─────────────────────────────────────────────
 model User {
+  proUntil          DateTime?
   id                String    @id @default(uuid())
   name              String
   email             String    @unique
@@ -1363,6 +1364,14 @@ enum WalletTxType {
   PAGAMENTO_COMPRA   // comprador paga uma encomenda com a carteira (débito) — não conta para o limite diário de transferências
   RECEBIMENTO_VENDA  // vendedor recebe o pagamento de uma encomenda (crédito)
   REEMBOLSO_COMPRA   // comprador recebe de volta (crédito): encomenda cancelada / disputa resolvida a seu favor
+  DEBITO_VERIFICACAO
+  CREDITO_VERIFICACAO
+  EVENTO_RETIDO
+  EVENTO_REPASSE
+  DEBITO_PRO
+  CREDITO_PRO
+  DEBITO_PROMOCAO
+  CREDITO_PROMOCAO
   REEMBOLSO_VENDA    // vendedor devolve ao comprador (débito)
 }
 
@@ -2228,4 +2237,128 @@ model Friendship {
   @@unique([requesterId, addresseeId])
   @@index([addresseeId, status])
   @@index([requesterId, status])
+}
+
+model Job {
+  id           String   @id @default(uuid())
+  pedidoId     String   @unique // impede cobrança dupla
+  employerId   String
+  company      String
+  title        String
+  description  String
+  zone         String
+  contract     String
+  status       String   @default("ACTIVA")
+  expiresAt    DateTime
+  createdAt    DateTime @default(now())
+  applications JobApplication[]
+  @@index([status, expiresAt])
+  @@index([employerId])
+}
+
+model JobApplication {
+  id          String   @id @default(uuid())
+  jobId       String
+  job         Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  candidateId String
+  name        String
+  phone       String
+  message     String
+  cvUrl       String?
+  status      String   @default("ENVIADA")
+  createdAt   DateTime @default(now())
+  @@unique([jobId, candidateId])
+}
+
+model Boost {
+  id        String   @id @default(uuid())
+  pedidoId  String   @unique
+  userId    String
+  productId String
+  days      Int
+  paid      Float
+  endsAt    DateTime
+  createdAt DateTime @default(now())
+  @@index([productId, endsAt])
+}
+
+model Event {
+  id          String   @id @default(uuid())
+  organizerId String
+  title       String
+  description String
+  place       String
+  startsAt    DateTime
+  price       Float
+  capacity    Int
+  sold        Int      @default(0)
+  status      String   @default("PENDENTE")
+  createdAt   DateTime @default(now())
+  tickets     Ticket[]
+  @@index([status, startsAt])
+}
+
+model Ticket {
+  id        String    @id @default(uuid())
+  pedidoId  String    @unique
+  eventId   String
+  event     Event     @relation(fields: [eventId], references: [id])
+  buyerId   String
+  name      String
+  code      String    @unique
+  price     Float
+  fee       Float
+  usedAt    DateTime?
+  refunded  Boolean   @default(false)
+  createdAt DateTime  @default(now())
+  @@index([buyerId])
+  @@index([eventId])
+}
+
+model LearnItem {
+  id          String    @id @default(uuid())
+  sellerId    String
+  type        String
+  title       String
+  description String
+  price       Float
+  seats       Int?
+  sold        Int       @default(0)
+  startsAt    DateTime?
+  content     String    // só o comprador e o criador vêem
+  active      Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  purchases   LearnPurchase[]
+  @@index([active, createdAt])
+}
+
+model LearnPurchase {
+  id        String    @id @default(uuid())
+  itemId    String
+  item      LearnItem @relation(fields: [itemId], references: [id])
+  buyerId   String
+  price     Float
+  fee       Float
+  createdAt DateTime  @default(now())
+  @@unique([itemId, buyerId])
+  @@index([buyerId])
+}
+
+model AdCampaign {
+  id        String    @id @default(uuid())
+  pedidoId  String    @unique
+  ownerId   String
+  title     String
+  text      String
+  link      String
+  imageUrl  String?
+  days      Int
+  paid      Float
+  status    String    @default("PENDENTE")
+  endsAt    DateTime?
+  views     Int       @default(0)
+  clicks    Int       @default(0)
+  createdAt DateTime  @default(now())
+  @@index([status, endsAt])
+  @@index([ownerId])
 }
