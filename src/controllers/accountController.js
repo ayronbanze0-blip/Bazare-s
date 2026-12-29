@@ -41,7 +41,7 @@ const revokeSession = handle('Account.revokeSession', async (req, res) => {
 /** Exportação dos dados pessoais (portabilidade). Não inclui hashes, tokens nem dados de terceiros. */
 const exportData = handle('Account.export', async (req, res) => {
   const uid = req.user.id;
-  const [user, addresses, orders, favorites, reviews, tickets, wallet, plans] = await Promise.all([
+  const [user, addresses, orders, favorites, reviews, tickets, wallet, plans, serviceRequests, customerNotes] = await Promise.all([
     prisma.user.findUnique({ where: { id: uid }, select: { id: true, name: true, email: true, username: true, phone: true, location: true, bio: true, role: true, createdAt: true, verified: true, isPremium: true, premiumExpiresAt: true } }),
     prisma.address.findMany({ where: { userId: uid } }),
     prisma.order.findMany({ where: { OR: [{ buyerId: uid }, { sellerId: uid }] }, orderBy: { createdAt: 'desc' }, take: 1000, include: { items: { select: { name: true, qty: true, price: true } } } }),
@@ -49,11 +49,13 @@ const exportData = handle('Account.export', async (req, res) => {
     prisma.review.findMany({ where: { buyerId: uid }, select: { productId: true, rating: true, comment: true, createdAt: true }, take: 1000 }),
     prisma.supportTicket.findMany({ where: { userId: uid }, include: { messages: { select: { body: true, isStaff: true, createdAt: true } } }, take: 200 }),
     prisma.wallet.findUnique({ where: { userId: uid }, select: { balance: true, transactions: { orderBy: { createdAt: 'desc' }, take: 1000, select: { type: true, amount: true, balanceAfter: true, status: true, description: true, createdAt: true } } } }),
-    prisma.installmentPlan.findMany({ where: { OR: [{ buyerId: uid }, { sellerId: uid }] }, include: { installments: true }, take: 500 })
+    prisma.installmentPlan.findMany({ where: { OR: [{ buyerId: uid }, { sellerId: uid }] }, include: { installments: true }, take: 500 }),
+    prisma.serviceRequest.findMany({ where: { OR: [{ clientId: uid }, { providerId: uid }] }, take: 1000 }),
+    prisma.customerNote.findMany({ where: { sellerId: uid }, take: 1000 })
   ]);
   res.set('Content-Disposition', `attachment; filename="bazares-os-meus-dados-${new Date().toISOString().slice(0, 10)}.json"`);
   res.set('Cache-Control', 'no-store');
-  return ok(res, { exportedAt: new Date().toISOString(), user, addresses, orders, favorites, reviews, supportTickets: tickets, wallet, installmentPlans: plans });
+  return ok(res, { exportedAt: new Date().toISOString(), user, addresses, orders, favorites, reviews, supportTickets: tickets, wallet, installmentPlans: plans, serviceRequests, customerNotes });
 });
 
 /** GET /api/app/version?platform=android&version=1.2.0 — público. */

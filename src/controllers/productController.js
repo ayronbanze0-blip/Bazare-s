@@ -3,6 +3,7 @@
 const { isPublicHttpsUrl } = require('../utils/safeUrl');
 
 const { validationResult } = require('express-validator');
+const { extrairDetalhes } = require('../utils/productDetail');
 
 const { ok, created, badRequest, forbidden, notFound, serverError, validationError } = require('../utils/response');
 const { paginate, paginateMeta, sanitize, parseLatLng, haversineKm } = require('../utils/helpers');
@@ -158,6 +159,30 @@ const categoriesOverview = async (req, res) => {
 };
 
 // ─── PUBLIC: Get single product ──────────────────────────────────
+// Falhar aqui nunca impede ver ou publicar o produto; `false` diz ao cliente que os detalhes não ficaram gravados.
+const guardarDetalhes = async (productId, body) => {
+  const d = extrairDetalhes(body, sanitize);
+  if (!Object.keys(d).length) return true;
+  try {
+    await prisma.productDetail.upsert({ where: { productId }, create: { productId, ...d }, update: d });
+    return true;
+  } catch (e) {
+    logger.error(`[Products.detail] ${e.message}`);
+    return false;
+  }
+};
+const lerDetalhes = async (productId) => {
+  try {
+    const d = await prisma.productDetail.findUnique({ where: { productId } });
+    if (!d) return {};
+    const { productId: _id, ...campos } = d;
+    return campos;
+  } catch (e) {
+    logger.error(`[Products.detail] ${e.message}`);
+    return {};
+  }
+};
+
 const getOne = async (req, res) => {
   try {
     // Aceita tanto o novo slug ("/produto/iphone-13-abc12") como o id
@@ -207,7 +232,8 @@ const getOne = async (req, res) => {
     }
 
     const [withPromo] = await attachPromotions([{ ...product, isFavorite }], { viewerId: req.user?.id });
-    return ok(res, { product: withPromo });
+    const priceHistory = await prisma.priceChange.findMany({ where: { productId: product.id }, orderBy: { createdAt: 'desc' }, take: 10 }).catch(() => []);
+    return ok(res, { product: { ...withPromo, ...(await lerDetalhes(product.id)), priceHistory } });
   } catch (err) {
     logger.error(`[Products.getOne] ${err.message}`);
     return serverError(res);
@@ -301,6 +327,8 @@ const create = async (req, res) => {
       }
     }
 
+    const detalhesGuardados = await guardarDetalhes(product.id, req.body);
+
     const full = await prisma.product.findUnique({
       where: { id: product.id },
       include: { images: { orderBy: { order: 'asc' } } }
@@ -316,7 +344,7 @@ const create = async (req, res) => {
     const message = imageUploadErrors.length > 0
       ? `Produto criado, mas ${imageUploadErrors.length} imagem(ns) falharam ao enviar.`
       : 'Produto criado com sucesso.';
-    return created(res, { product: full, imageUploadErrors }, message);
+    return created(res, { product: full, imageUploadErrors, detalhesGuardados }, message);
   } catch (err) {
     logger.error(`[Products.create] ${err.message}`);
     return serverError(res);
@@ -371,6 +399,8 @@ const update = async (req, res) => {
       include: { images: { orderBy: { order: 'asc' } } }
     });
 
+    const detalhesGuardados = await guardarDetalhes(product.id, req.body);
+
     // Voltou ao stock (0 → >0): avisa quem o tem nos favoritos (fire-and-forget).
     if (product.stock <= 0 && updated.stock > 0) {
       notificationSvc.backInStock(updated.id, updated.name).catch(() => {});
@@ -395,7 +425,11 @@ const update = async (req, res) => {
     const message = imageUploadErrors.length > 0
       ? `Produto actualizado, mas ${imageUploadErrors.length} imagem(ns) falharam ao enviar.`
       : 'Produto actualizado.';
-    return ok(res, { product: updated, imageUploadErrors }, message);
+    if (Number(updated.price) !== Number(product.price)) {
+      await prisma.priceChange.create({ data: { productId: product.id, oldPrice: Number(product.price), newPrice: Number(updated.price) } })
+        .catch((e) => logger.warn(`[Products.priceHistory] ${e.message}`));
+    }
+    return ok(res, { product: updated, imageUploadErrors, detalhesGuardados }, message);
   } catch (err) {
     logger.error(`[Products.update] ${err.message}`);
     return serverError(res);

@@ -7,6 +7,7 @@ const { shouldCount } = require('../utils/dedupWindow');
 
 const prisma = require('../config/database');
 const { attachPromotions } = require('../services/couponService');
+const { regrasCompra } = require('../utils/productDetail');
 
 // ─── Get my cart ───────────────────────────────────────────────────
 const getCart = async (req, res) => {
@@ -24,7 +25,13 @@ const getCart = async (req, res) => {
     const valid = items.filter(i => i.product && i.product.active);
     // Preços com promoção em vigor (a fonte de verdade do que se paga continua a ser o checkout — isto é só a vista do carrinho)
     const priced = await attachPromotions(valid.map(i => i.product), { viewerId: req.user.id });
-    const validItems = valid.map((i, idx) => ({ ...i, product: priced[idx], unitPrice: priced[idx].effectivePrice ?? priced[idx].price }));
+    // Mesmas regras do checkout, para o carrinho não mostrar um total diferente.
+    const detalhes = new Map((await prisma.productDetail.findMany({ where: { productId: { in: valid.map((i) => i.productId) } } })
+      .catch((e) => { if (e?.code === 'P2021' || e?.code === 'P2022') return []; throw e; })).map((d) => [d.productId, d]));
+    const validItems = valid.map((i, idx) => {
+      const r = regrasCompra(priced[idx].effectivePrice ?? priced[idx].price, i.qty, detalhes.get(i.productId));
+      return { ...i, product: priced[idx], unitPrice: r.unitPrice, minOrderQty: r.minimo };
+    });
     const total = Math.round(validItems.reduce((s, i) => s + i.unitPrice * i.qty, 0) * 100) / 100;
     const listTotal = Math.round(validItems.reduce((s, i) => s + (i.product.listPrice ?? i.product.price) * i.qty, 0) * 100) / 100;
 
