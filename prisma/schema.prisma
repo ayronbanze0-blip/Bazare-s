@@ -357,6 +357,7 @@ model Product {
   stat           ProductStat?
   // Promoção activa/agendada (preço promocional com validade) — tabela à parte pelo mesmo motivo de ProductStat
   promotion      ProductPromotion?
+  detail         ProductDetail?
   viewedBy       ViewHistory[]
 
   @@index([bazarId])
@@ -2383,4 +2384,58 @@ model AdDaily {
   clicks Int    @default(0)
 
   @@id([adId, day])
+}
+
+// Campos extra do produto — tabela à parte: as leituras de Product não dependem desta migração.
+model ProductDetail {
+  productId    String  @id
+  product      Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  subcategory  String?
+  brand        String?
+  model        String?
+  sku          String?
+  dimensions   String?
+  deliveryTime String?
+  warranty     String?
+  returnPolicy String?
+  weightGrams  Int?
+  wholesalePrice  Float?
+  wholesaleMinQty Int?
+  minOrderQty     Int?
+}
+
+// Pedidos de reserva e orçamento de serviços (não movem dinheiro).
+model ServiceRequest {
+  id         String    @id @default(uuid())
+  serviceId  String
+  clientId   String
+  providerId String
+  kind       String // RESERVA | ORCAMENTO
+  date       DateTime?
+  note       String
+  price      Float?
+  status     String    @default("PENDENTE")
+  createdAt  DateTime  @default(now())
+
+  @@index([clientId])
+  @@index([providerId])
+}
+
+model PriceChange {
+  id        String   @id @default(uuid())
+  productId String
+  oldPrice  Float
+  newPrice  Float
+  createdAt DateTime @default(now())
+
+  @@index([productId])
+}
+
+// Nota privada do vendedor sobre um comprador.
+model CustomerNote {
+  sellerId String
+  buyerId  String
+  note     String
+
+  @@id([sellerId, buyerId])
 }
