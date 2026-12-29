@@ -44,6 +44,9 @@ async function deleteUserData(tx, userId) {
   await tx.notification.deleteMany({ where: { userId } });
   await tx.favorite.deleteMany({ where: { userId } });
   await tx.cartItem.deleteMany({ where: { userId } });
+  // Dados pessoais dos módulos novos (exigem as migrações aplicadas).
+  await tx.serviceRequest.deleteMany({ where: { OR: [{ clientId: userId }, { providerId: userId }] } });
+  await tx.customerNote.deleteMany({ where: { OR: [{ sellerId: userId }, { buyerId: userId }] } });
   await tx.refreshToken.deleteMany({ where: { userId } });
   await tx.verificationCode.deleteMany({ where: { userId } });
   await tx.loginAttempt.updateMany({ where: { userId }, data: { userId: null } });

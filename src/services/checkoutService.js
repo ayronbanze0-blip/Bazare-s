@@ -1,5 +1,7 @@
 'use strict';
 
+const { regrasCompra } = require('../utils/productDetail');
+
 /**
  * Checkout — ÚNICA fonte de verdade do que o comprador paga.
  *   POST /checkout/quote  → mostra o cálculo (nada é gravado)
@@ -34,6 +36,9 @@ async function buildCheckout({ buyerId, items, couponCode, deliveryZones, paymen
 
   // ─── Produtos ────────────────────────────────────────────────
   const productIds = items.map((i) => i.productId);
+  // Só se ignora a falta da tabela (migração por aplicar); outro erro não pode vender abaixo das regras.
+  const detalhes = new Map((await prisma.productDetail.findMany({ where: { productId: { in: items.map((i) => i.productId) } } })
+    .catch((e) => { if (e?.code === 'P2021' || e?.code === 'P2022') return []; throw e; })).map((d) => [d.productId, d]));
   const products = await prisma.product.findMany({
     where: { id: { in: productIds }, active: true, bazar: { active: true } },
     include: { bazar: true, images: { take: 1, orderBy: { order: 'asc' } } }
@@ -59,9 +64,11 @@ async function buildCheckout({ buyerId, items, couponCode, deliveryZones, paymen
   for (const it of items) {
     const p = byId.get(it.productId);
     const e = R.effectivePrice(p, promos.get(p.id), now);
+    const regra = regrasCompra(e.unitPrice, it.qty, detalhes.get(p.id));
+    if (regra.abaixoDoMinimo) throw new AppError(`A quantidade mínima de ${p.name} é ${regra.minimo}.`, 400, 'MIN_ORDER_QTY', { productId: p.id, minimum: regra.minimo });
     if (!groupsMap.has(p.sellerId)) groupsMap.set(p.sellerId, { sellerId: p.sellerId, bazar: p.bazar, lines: [] });
     groupsMap.get(p.sellerId).lines.push({
-      productId: p.id, name: p.name, qty: it.qty, unitPrice: e.unitPrice, listPrice: e.listPrice, onSale: e.onSale,
+      productId: p.id, name: p.name, qty: it.qty, unitPrice: regra.unitPrice, listPrice: e.listPrice, onSale: e.onSale,
       imageUrl: p.images?.[0]?.url || null, product: p
     });
   }
