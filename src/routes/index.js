@@ -20,6 +20,8 @@ router.get('/me/permissions', _authn, appCtrl.permissions);
 router.use('/', require('./fase5Routes'));
 router.use('/auth', require('./authRoutes'));
 router.use('/products', require('./productRoutes'));
+router.use('/customer-notes', require('./customerNoteRoutes'));
+router.use('/service-requests', require('./serviceRequestRoutes'));
 router.use('/bazars', require('./bazarRoutes'));
 router.use('/orders', require('./orderRoutes'));
 router.use('/finance', require('./financeRoutes'));
