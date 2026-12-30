@@ -23,6 +23,11 @@
 // ─────────────────────────────────────────────────────────────────
 
 async function deleteUserData(tx, userId) {
+  await tx.service.deleteMany({ where: { sellerId: userId } });
+  await tx.talentProfile.deleteMany({ where: { userId } });
+  await tx.verificationDocument.deleteMany({ where: { userId: userId } });
+  await tx.businessMember.deleteMany({ where: { OR: [{ ownerId: userId }, { memberId: userId }] } });
+  await tx.businessProfile.deleteMany({ where: { ownerId: userId } });
   const bazar = await tx.bazar.findUnique({ where: { sellerId: userId } });
   const productIds = bazar
     ? (await tx.product.findMany({ where: { bazarId: bazar.id }, select: { id: true } })).map(p => p.id)

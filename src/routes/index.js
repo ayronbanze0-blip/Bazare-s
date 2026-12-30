@@ -10,6 +10,9 @@ const experienceCtrl = require('../controllers/experienceController');
 router.get('/home', optionalAuth, experienceCtrl.home);
 router.get('/explore', optionalAuth, experienceCtrl.explore);
 
+// Antes de todas as rotas: «Publicar como» também em produtos, bazares, início e explorar.
+router.use(require('../middleware/publisher'));
+
 const appCtrl = require('../controllers/appController');
 const { authenticate: _authn } = require('../middleware/auth');
 router.get('/app/config', appCtrl.config);
@@ -21,6 +24,7 @@ router.use('/', require('./fase5Routes'));
 router.use('/auth', require('./authRoutes'));
 router.use('/products', require('./productRoutes'));
 router.use('/customer-notes', require('./customerNoteRoutes'));
+router.use('/services', require('./serviceRoutes'));
 router.use('/service-requests', require('./serviceRequestRoutes'));
 router.use('/bazars', require('./bazarRoutes'));
 router.use('/orders', require('./orderRoutes'));
@@ -57,6 +61,8 @@ router.use('/erros-app', require('./errosAppRoutes'));
 router.use('/soko-verification', require('./sokoVerificationRoutes'));
 router.use('/admin-bot', require('./adminBotRoutes'));
 router.use('/jobs', require('./jobRoutes'));
+router.use('/verification-docs', require('./verificationDocRoutes'));
+router.use('/business', require('./businessRoutes'));
 router.use('/polls', require('./pollRoutes'));
 router.use('/webhooks', require('./webhookSubscriptionRoutes'));
 router.use('/groups', requireFeature('ENABLE_COMMUNITIES'), require('./communityRoutes'));

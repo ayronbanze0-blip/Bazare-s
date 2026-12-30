@@ -176,8 +176,8 @@ const list = async (req, res) => {
     const light = { id: true, createdAt: true, bazarId: true, seller: { select: { id: true, isPremium: true } } };
     const sources = await Promise.allSettled([
       prisma.product.findMany({ where: { active: true, moderationStatus: 'APPROVED', ...base }, orderBy: { createdAt: 'desc' }, take: POOL.products, select: { ...light, featuredUntil: true } }),
-      prisma.announcement.findMany({ where: base, orderBy: { createdAt: 'desc' }, take: POOL.posts, select: light }),
-      prisma.reel.findMany({ where: base, orderBy: { createdAt: 'desc' }, take: POOL.reels, select: light })
+      prisma.announcement.findMany({ where: { ...base, bazar: undefined, OR: [{ bazarId: null }, { bazar: { is: { active: true } } }] }, orderBy: { createdAt: 'desc' }, take: POOL.posts, select: light }),
+      prisma.reel.findMany({ where: { ...base, bazar: undefined, OR: [{ bazarId: null }, { bazar: { is: { active: true } } }] }, orderBy: { createdAt: 'desc' }, take: POOL.reels, select: light })
     ]);
     const srcNames = ['produtos', 'posts', 'reels'];
     sources.forEach((r, k) => {
@@ -268,6 +268,7 @@ const list = async (req, res) => {
         const key = it.targetType === 'PRODUCT' ? 'product' : it.targetType === 'ANNOUNCEMENT' ? 'announcement' : 'reel';
         const content = it[key];
         if (!content?.bazar) return it;
+        if (!content.bazar) return it;
         return { ...it, [key]: { ...content, bazar: { ...content.bazar, isFollowing: followedSet.has(content.bazar.id) } } };
       });
     }

@@ -1,5 +1,6 @@
 'use strict';
 
+const { nomePublicacao } = require('../services/identidadeService');
 const { MAX_IMAGES_PER_POST } = require('../config/uploadLimits');
 
 const { ok, created, notFound, forbidden, serverError, badRequest } = require('../utils/response');
@@ -59,7 +60,7 @@ const list = async (req, res) => {
 // ─── SELLER: obter um anúncio individual (para o formulário de edição) ──
 const getOne = async (req, res) => {
   try {
-    const bazar = await resolveBazar(req.params.idOrSlug);
+    const bazar = req.params.idOrSlug === '_autor' ? { id: null } : await resolveBazar(req.params.idOrSlug);
     if (!bazar) return notFound(res, 'Bazar não encontrado.');
     const announcement = await prisma.announcement.findFirst({
       where: { id: req.params.announcementId, bazarId: bazar.id },
@@ -77,7 +78,7 @@ const getOne = async (req, res) => {
 // ─── SELLER: Post an announcement ─────────────────────────────────
 const create = async (req, res) => {
   try {
-    const bazar = await resolveBazar(req.params.idOrSlug);
+    const bazar = req.params.idOrSlug === '_autor' ? { id: null, sellerId: req.user.id, active: true } : await resolveBazar(req.params.idOrSlug);
     if (!bazar) return notFound(res, 'Bazar não encontrado.');
     if (bazar.sellerId !== req.user.id) return forbidden(res);
     if (!bazar.active) return forbidden(res, 'O seu Bazar está inactivo.');
@@ -118,7 +119,7 @@ const create = async (req, res) => {
     }
 
     const announcement = await prisma.announcement.create({
-      data: { bazarId: bazar.id, sellerId: req.user.id, text, productId, backgroundId }
+      data: { bazarId: bazar.id, sellerId: req.user.id, text, productId, backgroundId, publisherName: await nomePublicacao(req) }
     });
 
     if (pollPayload) {
@@ -173,6 +174,7 @@ const create = async (req, res) => {
       'Anúncio publicado.'
     );
   } catch (err) {
+    if (err.user) return badRequest(res, err.message);
     logger.error(`[Announcements.create] ${err.message}`);
     return serverError(res);
   }

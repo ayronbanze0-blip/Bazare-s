@@ -9,10 +9,21 @@ const { walletMoneyLimiter } = require('../middleware/rateLimiter');
 const { ok, created, badRequest, forbidden, notFound, conflict, serverError } = require('../utils/response');
 const { sanitize } = require('../utils/helpers');
 const logger = require('../utils/logger');
+const audit = require('../services/auditService');
+const { assinatura } = require('../services/identidadeService');
 
 // Comissão da plataforma por bilhete (%), descontada no repasse ao organizador.
 const FEE_PCT = Number(process.env.EVENT_FEE_PCT) || 5;
 const txt = (v, max) => sanitize(String(v || '')).trim().slice(0, max);
+// Até 5 tipos de bilhete; devolve null quando o evento tem um só preço.
+function tipos(lista) {
+  if (!Array.isArray(lista) || !lista.length) return null;
+  const out = lista.map((t) => ({ name: txt(t?.name, 30), price: Math.round(Number(t?.price) * 100) / 100, capacity: Math.floor(Number(t?.capacity)) }));
+  const mau = out.length > 5 || new Set(out.map((t) => t.name.toLowerCase())).size !== out.length
+    || out.some((t) => !t.name || !(t.price >= 0 && t.price <= 100000) || !(t.capacity > 0));
+  if (mau) throw Object.assign(new Error('Verifica os tipos de bilhete (até 5, com nomes diferentes).'), { user: true });
+  return out;
+}
 const run = (fn) => (req, res) => fn(req, res).catch((e) => {
   if (e instanceof wallet.InsufficientFundsError) return badRequest(res, 'Saldo insuficiente.');
   if (e.code === 'P2002') return conflict(res, 'Este pedido já foi enviado.');
@@ -33,9 +44,19 @@ router.get('/', authenticate, run(async (req, res) => {
 }));
 
 router.post('/', authenticate, run(async (req, res) => {
-  const b = req.body, startsAt = new Date(b.startsAt), price = Math.round(Number(b.price) * 100) / 100, capacity = Math.floor(Number(b.capacity));
-  const data = { organizerId: req.user.id, title: txt(b.title, 100), description: txt(b.description, 2000), place: txt(b.place, 120), startsAt, price, capacity, status: 'APROVADO' };
+  const b = req.body, startsAt = new Date(b.startsAt), ticketTypes = tipos(b.ticketTypes);
+  // Com tipos, o preço mostrado é o mais baixo e a lotação é a soma.
+  const price = ticketTypes ? Math.min(...ticketTypes.map((t) => t.price)) : Math.round(Number(b.price) * 100) / 100;
+  const capacity = ticketTypes ? ticketTypes.reduce((s, t) => s + t.capacity, 0) : Math.floor(Number(b.capacity));
+  const data = { organizerId: req.user.id, title: txt(b.title, 100), description: txt(b.description, 2000), place: txt(b.place, 120), startsAt, price, capacity, status: 'APROVADO', maxPerBuyer: Math.min(Math.max(Math.floor(Number(b.maxPerBuyer)) || 0, 0), 100) || null };
   if (!data.title || !data.description || !data.place || !(startsAt > new Date()) || !(price >= 0 && price <= 100000) || !(capacity > 0 && capacity <= 5000)) return badRequest(res, 'Verifica os campos (data futura, até 5000 lugares).');
+  if (ticketTypes) data.ticketTypes = ticketTypes;
+  data.category = txt(b.category, 40) || null;
+  if (b.salesEndAt) {
+    data.salesEndAt = new Date(b.salesEndAt);
+    if (!(data.salesEndAt > new Date() && data.salesEndAt <= startsAt)) return badRequest(res, 'O fecho das vendas tem de ser antes do início do evento.');
+  }
+  data.publisherName = await assinatura(req.user.id, b.publishAs);
   await prisma.event.create({ data });
   created(res, {});
 }));
@@ -45,14 +66,20 @@ router.post('/:id/buy', authenticate, walletMoneyLimiter, run(async (req, res) =
   if (!name || !req.body.pedidoId) return badRequest(res, 'Indica o nome no bilhete.');
   const e = await prisma.event.findUnique({ where: { id: req.params.id } });
   if (!e) return notFound(res);
+  const tipo = e.ticketTypes ? e.ticketTypes.find((t) => t.name === req.body.type) : null;
+  if (e.ticketTypes && !tipo) return badRequest(res, 'Escolhe o tipo de bilhete.');
+  const price = tipo ? tipo.price : e.price;
+  const titulo = tipo ? `${e.title} (${tipo.name})` : e.title;
   const admin = await wallet.getPlatformAdmin(prisma);
   await prisma.$transaction(async (tx) => {
-    const c = await tx.event.updateMany({ where: { id: e.id, status: 'APROVADO', startsAt: { gt: new Date() }, sold: { lt: e.capacity } }, data: { sold: { increment: 1 } } });
-    if (!c.count) throw erro('Bilhetes esgotados ou evento indisponível.');
-    const t = await tx.ticket.create({ data: { pedidoId: `${req.user.id}:${txt(req.body.pedidoId, 60)}`, eventId: e.id, buyerId: req.user.id, name, code: crypto.randomBytes(8).toString('hex'), price: e.price, fee: Math.round(e.price * FEE_PCT) / 100 } });
-    if (e.price > 0) {
-      const ref = { amount: e.price, referenceType: 'TICKET', referenceId: t.id };
-      await wallet.debit(tx, { ...ref, userId: req.user.id, type: 'PAGAMENTO_COMPRA', description: `Bilhete: ${e.title}` });
+    const c = await tx.event.updateMany({ where: { id: e.id, status: 'APROVADO', startsAt: { gt: new Date() }, sold: { lt: e.capacity }, OR: [{ salesEndAt: null }, { salesEndAt: { gt: new Date() } }] }, data: { sold: { increment: 1 } } });
+    if (!c.count) throw erro('Bilhetes esgotados, vendas fechadas ou evento indisponível.');
+    if (e.maxPerBuyer && (await tx.ticket.count({ where: { eventId: e.id, buyerId: req.user.id, refunded: false } })) >= e.maxPerBuyer) throw erro(`Limite de ${e.maxPerBuyer} bilhete(s) por comprador.`);
+    if (tipo && (await tx.ticket.count({ where: { eventId: e.id, type: tipo.name, refunded: false } })) >= tipo.capacity) throw erro(`Os bilhetes ${tipo.name} esgotaram.`);
+    const t = await tx.ticket.create({ data: { pedidoId: `${req.user.id}:${txt(req.body.pedidoId, 60)}`, eventId: e.id, buyerId: req.user.id, name, type: tipo?.name || null, code: crypto.randomBytes(8).toString('hex'), price, fee: Math.round(price * FEE_PCT) / 100 } });
+    if (price > 0) {
+      const ref = { amount: price, referenceType: 'TICKET', referenceId: t.id };
+      await wallet.debit(tx, { ...ref, userId: req.user.id, type: 'PAGAMENTO_COMPRA', description: `Bilhete: ${titulo}` });
       await wallet.credit(tx, { ...ref, userId: admin.id, type: 'EVENTO_RETIDO', description: `Retido até ao evento: ${e.title}` });
     }
   });
@@ -81,6 +108,46 @@ router.post('/:id/settle', authenticate, isAdmin, run(async (req, res) => {
       await wallet.credit(tx, { ...ref, userId: e.organizerId, type: 'RECEBIMENTO_VENDA', description: `Bilhetes: ${e.title}` });
     }
   });
+  audit.record(req, 'EVENT_SETTLE', { entity: 'Event', entityId: req.params.id });
+  ok(res);
+}));
+
+// Participantes e valores reais: só o organizador e o admin. O código do bilhete nunca sai.
+router.get('/:id/participants', authenticate, run(async (req, res) => {
+  const e = await prisma.event.findUnique({ where: { id: req.params.id } });
+  if (!e) return notFound(res);
+  if (e.organizerId !== req.user.id && req.user.role !== 'ADMIN') return forbidden(res);
+  const tickets = await prisma.ticket.findMany({ where: { eventId: e.id }, select: { id: true, name: true, type: true, price: true, fee: true, usedAt: true, refunded: true, createdAt: true }, orderBy: { createdAt: 'asc' } });
+  const soma = (l, k) => Math.round(l.reduce((s, t) => s + t[k], 0) * 100) / 100;
+  const validos = tickets.filter((t) => !t.refunded);
+  const gross = soma(validos, 'price'), fee = soma(validos, 'fee');
+  ok(res, {
+    totals: { gross, fee, net: Math.round((gross - fee) * 100) / 100, refunded: soma(tickets.filter((t) => t.refunded), 'price'), settled: e.status === 'LIQUIDADO' },
+    participants: tickets.map((t) => ({ id: t.id, name: t.name, type: t.type, price: t.price, usedAt: t.usedAt, createdAt: t.createdAt, payment: t.refunded ? 'REEMBOLSADO' : t.price > 0 ? 'PAGO' : 'GRATIS' }))
+  });
+}));
+
+// Reembolso de um bilhete, antes do repasse e se ainda não foi usado.
+router.post('/:id/tickets/:ticketId/refund', authenticate, run(async (req, res) => {
+  const e = await prisma.event.findUnique({ where: { id: req.params.id } });
+  if (!e) return notFound(res);
+  if (e.organizerId !== req.user.id && req.user.role !== 'ADMIN') return forbidden(res);
+  const admin = await wallet.getPlatformAdmin(prisma);
+  await prisma.$transaction(async (tx) => {
+    // Primeiro o evento: bloqueia a linha e impede repasse ou cancelamento ao mesmo tempo.
+    const c = await tx.event.updateMany({ where: { id: e.id, status: 'APROVADO' }, data: { sold: { decrement: 1 } } });
+    if (!c.count) throw erro('Este evento já foi pago ou cancelado.');
+    const where = { id: req.params.ticketId, eventId: e.id };
+    const r = await tx.ticket.updateMany({ where: { ...where, refunded: false, usedAt: null }, data: { refunded: true } });
+    if (!r.count) throw erro('Bilhete já usado, já reembolsado ou inexistente.');
+    const t = await tx.ticket.findFirst({ where });
+    if (t.price > 0) {
+      const ref = { amount: t.price, referenceType: 'TICKET', referenceId: t.id };
+      await wallet.debit(tx, { ...ref, userId: admin.id, type: 'EVENTO_REPASSE', description: `Reembolso: ${e.title}` });
+      await wallet.credit(tx, { ...ref, userId: t.buyerId, type: 'REEMBOLSO_COMPRA', description: `Bilhete reembolsado: ${e.title}` });
+    }
+  });
+  audit.record(req, 'EVENT_TICKET_REFUND', { entity: 'Ticket', entityId: req.params.ticketId });
   ok(res);
 }));
 
@@ -102,6 +169,7 @@ router.post('/:id/cancel', authenticate, run(async (req, res) => {
       }
     }
   }, { timeout: 60000 });
+  audit.record(req, 'EVENT_CANCEL', { entity: 'Event', entityId: e.id });
   ok(res);
 }));
 

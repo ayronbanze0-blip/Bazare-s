@@ -1,6 +1,7 @@
 'use strict';
 
 const router = require('express').Router();
+const audit = require('../services/auditService');
 const prisma = require('../config/database');
 const wallet = require('../services/walletService');
 const { authenticate, isAdmin } = require('../middleware/auth');
@@ -29,6 +30,7 @@ const contarDia = (adId, campo) => prisma.adDaily.upsert({ where: { adId_day: { 
   .catch((e) => logger.warn(`[Ads] contagem diária: ${e.message}`));
 
 // Público: um anúncio activo ao acaso; conta a impressão.
+const { identidades } = require('../services/identidadeService');
 router.get('/serve', run(async (req, res) => {
   const where = { status: 'APROVADA', endsAt: { gt: new Date() } };
   // Sem zona = o país inteiro. Com zona, só vê quem tem essa cidade na localização.
@@ -37,7 +39,7 @@ router.get('/serve', run(async (req, res) => {
   const activos = await prisma.adCampaign.findMany({ where, take: 500, select: { id: true, zone: true } });
   const podem = activos.filter((a) => !a.zone || aqui.includes(norm(a.zone)));
   if (!podem.length) return ok(res, { ad: null });
-  const ad = await prisma.adCampaign.findUnique({ where: { id: podem[Math.floor(Math.random() * podem.length)].id }, select: { id: true, title: true, text: true, link: true, imageUrl: true } });
+  const ad = await prisma.adCampaign.findUnique({ where: { id: podem[Math.floor(Math.random() * podem.length)].id }, select: { id: true, title: true, text: true, link: true, imageUrl: true, advertiserName: true } });
   if (ad) await prisma.adCampaign.updateMany({ where: { id: ad.id }, data: { views: { increment: 1 } } });
   if (ad) await contarDia(ad.id, 'views');
   ok(res, { ad });
@@ -64,6 +66,9 @@ router.post('/', authenticate, walletMoneyLimiter, uploadLimiter, uploadSvc.uplo
   const b = req.body, days = Math.floor(Number(b.days));
   const data = { ownerId: req.user.id, title: txt(b.title, 80), text: txt(b.text, 200), link: url(b.link), zone: txt(b.zone, 40) || null, imageUrl: b.imageUrl ? url(b.imageUrl) : null, days };
   if (!b.pedidoId || !data.title || !data.text || !data.link || !(days >= 1 && days <= 30)) return badRequest(res, 'Verifica os campos (link https, 1 a 30 dias).');
+  const quem = (await identidades(req.user.id, 'publicidade')).find((i) => i.key === String(b.publishAs || 'pessoa'));
+  if (b.publishAs && !quem) return badRequest(res, 'Não pode publicar com esse perfil.');
+  data.advertiserName = quem?.nome || null;
   const admin = await wallet.getPlatformAdmin(prisma);
   const amount = days * DIA;
   // O media fica em imageUrl (sem migração); o frontend reconhece o vídeo pelo endereço.
@@ -95,6 +100,16 @@ router.post('/', authenticate, walletMoneyLimiter, uploadLimiter, uploadSvc.uplo
   created(res, {});
 }));
 
+// Pausar e retomar: o tempo em pausa é devolvido no fim da campanha.
+router.post('/:id/pause', authenticate, run(async (req, res) => {
+  const pausar = req.body.paused === true, agora = new Date();
+  const c = await prisma.adCampaign.findFirst({ where: { id: req.params.id, ownerId: req.user.id } });
+  if (!c || (pausar ? c.status !== 'APROVADA' || !(c.endsAt > agora) : c.status !== 'PAUSADA')) return badRequest(res, 'Esta campanha não permite essa acção.');
+  const data = pausar ? { status: 'PAUSADA', pausedAt: agora } : { status: 'APROVADA', pausedAt: null, endsAt: new Date(c.endsAt.getTime() + (agora - c.pausedAt)) };
+  const r = await prisma.adCampaign.updateMany({ where: { id: c.id, status: c.status, pausedAt: c.pausedAt }, data });
+  r.count ? ok(res) : badRequest(res, 'A campanha mudou entretanto.');
+}));
+
 // Aprovar, ou rejeitar com reembolso total (admin).
 router.post('/:id/review', authenticate, isAdmin, run(async (req, res) => {
   const c = await prisma.adCampaign.findUnique({ where: { id: req.params.id } });
@@ -111,6 +126,7 @@ router.post('/:id/review', authenticate, isAdmin, run(async (req, res) => {
     }
     return true;
   });
+  if (done) audit.record(req, approve ? 'AD_APPROVE' : 'AD_REJECT', { entity: 'AdCampaign', entityId: c.id });
   done ? ok(res) : badRequest(res, 'Campanha já tratada.');
 }));
 

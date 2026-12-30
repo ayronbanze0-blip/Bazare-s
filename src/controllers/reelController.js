@@ -1,5 +1,6 @@
 'use strict';
 
+const { nomePublicacao } = require('../services/identidadeService');
 const { MAX_IMAGES_PER_POST } = require('../config/uploadLimits');
 
 const fs = require('fs');
@@ -55,7 +56,7 @@ const listGlobal = async (req, res) => {
     // Esconde reels de bazares suspensos do feed global — antes só o
     // feed por bazar específico existia; este feed cruza todos os
     // bazares e não filtrava nada.
-    const where = { bazar: { active: true } };
+    const where = { AND: [{ OR: [{ bazarId: null }, { bazar: { is: { active: true } } }] }] };
 
     const [reels, total] = await Promise.all([
       prisma.reel.findMany({
@@ -85,7 +86,7 @@ const listGlobal = async (req, res) => {
 // ─── SELLER: obter um Reel individual (para o formulário de edição) ────
 const getOne = async (req, res) => {
   try {
-    const bazar = await resolveBazar(req.params.idOrSlug);
+    const bazar = req.params.idOrSlug === '_autor' ? { id: null } : await resolveBazar(req.params.idOrSlug);
     if (!bazar) return notFound(res, 'Bazar não encontrado.');
     const reel = await prisma.reel.findFirst({
       where: { id: req.params.reelId, bazarId: bazar.id },
@@ -103,7 +104,7 @@ const getOne = async (req, res) => {
 // ─── SELLER: Publicar um Reel (vídeo OU foto) ─────────────────────
 const create = async (req, res) => {
   try {
-    const bazar = await resolveBazar(req.params.idOrSlug);
+    const bazar = req.params.idOrSlug === '_autor' ? { id: null, sellerId: req.user.id, active: true } : await resolveBazar(req.params.idOrSlug);
     if (!bazar) return notFound(res, 'Bazar não encontrado.');
     if (bazar.sellerId !== req.user.id) return forbidden(res);
     if (!bazar.active) return forbidden(res, 'O seu Bazar está inactivo.');
@@ -176,6 +177,7 @@ const create = async (req, res) => {
         bazarId: bazar.id,
         sellerId: req.user.id,
         videoUrl, videoPublicId, imageUrl, imagePublicId,
+        publisherName: await nomePublicacao(req),
         thumbnailUrl, thumbnailPublicId, videoDurationSec,
         text,
         productId
@@ -195,6 +197,7 @@ const create = async (req, res) => {
 
     return created(res, { reel: full, imageUploadErrors: req._reelImageUploadErrors }, 'Reel publicado!');
   } catch (err) {
+    if (err.user) return badRequest(res, err.message);
     logger.error(`[Reels.create] ${err.message}`);
     return serverError(res);
   }

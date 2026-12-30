@@ -25,8 +25,11 @@ router.post('/', authenticate, async (req, res) => {
   try {
     const days = Number(req.body.days), amount = PACOTES[days];
     if (!amount || !req.body.pedidoId) return badRequest(res, 'Pacote inválido.');
-    const p = await prisma.product.findFirst({ where: { id: String(req.body.productId), sellerId: req.user.id, active: true, moderationStatus: 'APPROVED' } });
-    if (!p) return notFound(res, 'Produto não encontrado ou não aprovado.');
+    // «productId» identifica o que se promove: um produto ou um serviço.
+    const id = String(req.body.productId), dono = { id, sellerId: req.user.id, active: true };
+    const produto = await prisma.product.findFirst({ where: { ...dono, moderationStatus: 'APPROVED' } });
+    const p = produto || await prisma.service.findFirst({ where: dono });
+    if (!p) return notFound(res, 'Não encontrado ou não aprovado.');
     const admin = await wallet.getPlatformAdmin(prisma);
     const endsAt = new Date(Math.max(Date.now(), p.featuredUntil?.getTime() || 0) + days * 864e5);
     await prisma.$transaction(async (tx) => {
@@ -37,7 +40,8 @@ router.post('/', authenticate, async (req, res) => {
         await wallet.debit(tx, { ...ref, userId: req.user.id, type: 'DEBITO_PROMOCAO', description: `Promoção (${days} dias): ${p.name}` });
         await wallet.credit(tx, { ...ref, userId: admin.id, type: 'CREDITO_PROMOCAO', description: `Sokofy Promote: ${p.name}` });
       }
-      await tx.product.update({ where: { id: p.id }, data: { featured: true, featuredUntil: endsAt } });
+      if (produto) await tx.product.update({ where: { id: p.id }, data: { featured: true, featuredUntil: endsAt } });
+      else await tx.service.update({ where: { id: p.id }, data: { featuredUntil: endsAt } });
     });
     return created(res, { endsAt });
   } catch (e) {

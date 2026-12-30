@@ -19,7 +19,7 @@ router.get('/mine', authenticate, seguro(async (req, res) => {
   const me = req.user.id;
   const l = await prisma.serviceRequest.findMany({ where: { OR: [{ clientId: me }, { providerId: me }] }, orderBy: { createdAt: 'desc' }, take: 100 });
   const [servicos, pessoas] = await Promise.all([
-    prisma.product.findMany({ where: { id: { in: l.map((x) => x.serviceId) } }, select: { id: true, name: true } }),
+    prisma.service.findMany({ where: { id: { in: l.map((x) => x.serviceId) } }, select: { id: true, name: true } }),
     prisma.user.findMany({ where: { id: { in: l.flatMap((x) => [x.clientId, x.providerId]) } }, select: { id: true, name: true } }),
   ]);
   const nome = (lista, id) => lista.find((x) => x.id === id)?.name || '';
@@ -33,8 +33,8 @@ router.post('/', authenticate, seguro(async (req, res) => {
   if (typeof serviceId !== 'string' || !['RESERVA', 'ORCAMENTO'].includes(kind) || texto.length < 3) return badRequest(res, 'Descreva o que precisa.');
   if (quando && !(quando.getTime() > Date.now())) return badRequest(res, 'Escolha uma data futura.');
   if (kind === 'RESERVA' && !quando) return badRequest(res, 'Indique a data e a hora.');
-  const s = await prisma.product.findUnique({ where: { id: serviceId }, select: { sellerId: true, active: true, category: true } });
-  if (!s || !s.active || s.category !== 'Serviços') return notFound(res, 'Serviço não encontrado.');
+  const s = await prisma.service.findUnique({ where: { id: serviceId }, select: { sellerId: true, active: true } });
+  if (!s || !s.active) return notFound(res, 'Serviço não encontrado.');
   if (s.sellerId === req.user.id) return badRequest(res, 'Não pode pedir o seu próprio serviço.');
   const abertos = await prisma.serviceRequest.count({ where: { serviceId, clientId: req.user.id, status: { in: ['PENDENTE', 'PROPOSTA'] } } });
   if (abertos >= 3) return conflict(res, 'Já tem pedidos por responder neste serviço.');
@@ -43,6 +43,25 @@ router.post('/', authenticate, seguro(async (req, res) => {
   const item = await prisma.serviceRequest.create({ data: { serviceId, kind, note: texto, date: quando, clientId: req.user.id, providerId: s.sellerId } });
   await avisar(s.sellerId, kind === 'RESERVA' ? 'Novo pedido de reserva' : 'Novo pedido de orçamento', texto.slice(0, 120));
   created(res, { item }, 'Pedido enviado.');
+}));
+
+// Avaliações de um serviço, sem o nome de quem avaliou.
+router.get('/service/:serviceId/reviews', authenticate, seguro(async (req, res) => {
+  const where = { serviceId: req.params.serviceId, rating: { not: null } };
+  const [soma, items] = await Promise.all([
+    prisma.serviceRequest.aggregate({ where, _avg: { rating: true }, _count: { rating: true } }),
+    prisma.serviceRequest.findMany({ where, select: { id: true, rating: true, review: true }, orderBy: { createdAt: 'desc' }, take: 10 }),
+  ]);
+  ok(res, { average: soma._avg.rating, count: soma._count.rating, items });
+}));
+
+// Uma avaliação por contratação, só do cliente e depois de concluída.
+router.post('/:id/review', authenticate, seguro(async (req, res) => {
+  const rating = Number(req.body.rating);
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) return badRequest(res, 'Escolha de 1 a 5.');
+  const review = sanitize(String(req.body.review || '').trim().slice(0, 500)) || null;
+  const r = await prisma.serviceRequest.updateMany({ where: { id: req.params.id, clientId: req.user.id, status: 'CONCLUIDO', rating: null }, data: { rating, review } });
+  r.count ? ok(res) : conflict(res, 'Este pedido não pode ser avaliado.');
 }));
 
 router.patch('/:id', authenticate, seguro(async (req, res) => {

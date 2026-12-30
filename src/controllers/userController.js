@@ -317,12 +317,14 @@ const deleteAccount = async (req, res) => {
 // que o registo deixou de perguntar "tipo de conta" antecipadamente.
 const onboarding = async (req, res) => {
   try {
-    const { intent, hasPhysicalStore, referralSource } = req.body;
+    const { intent, hasPhysicalStore, referralSource, accountType, province } = req.body;
     if (intent && !['BUY', 'SELL'].includes(intent)) {
       return badRequest(res, 'Intenção inválida.');
     }
 
     const data = { onboardedAt: new Date() };
+    if (accountType) data.accountType = sanitize(String(accountType)).slice(0, 60);
+    if (province) data.province = sanitize(String(province)).slice(0, 40);
     if (typeof hasPhysicalStore === 'boolean') data.hasPhysicalStore = hasPhysicalStore;
     if (referralSource) data.referralSource = sanitize(String(referralSource)).slice(0, 60);
 

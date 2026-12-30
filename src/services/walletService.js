@@ -86,7 +86,11 @@ const credit = async (tx, { userId, amount: rawAmount, type, description, refere
 // reembolsos e cancelamentos continuam a funcionar), mas não pode sair: levantar,
 // transferir ou gastar. Calculado em cada pedido — nada para sincronizar.
 const OPEN_ORDER_STATUSES = ['PENDENTE', 'ACEITE', 'EM_PREPARACAO', 'EM_ENTREGA'];
-const HELD_ENFORCED_TYPES = new Set(['DEBITO_LEVANTAMENTO', 'TRANSFERENCIA_ENVIADA', 'PAGAMENTO_COMPRA']);
+// Todo o gasto voluntário respeita o retido. Ficam de fora os reembolsos (REEMBOLSO_VENDA) e os ajustes do admin.
+const HELD_ENFORCED_TYPES = new Set([
+  'DEBITO_LEVANTAMENTO', 'TRANSFERENCIA_ENVIADA', 'PAGAMENTO_COMPRA',
+  'DEBITO_COMISSAO', 'DEBITO_PROMOCAO', 'DEBITO_PRO', 'DEBITO_VERIFICACAO'
+]);
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 /** Valor do saldo retido (vendas pagas pela carteira de encomendas ainda não entregues). */

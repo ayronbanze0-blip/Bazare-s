@@ -20,6 +20,10 @@ const TARGETS = {
   STORY:        { find: (id) => prisma.story.findUnique({ where: { id }, select: { id: true } }) },
   COMMENT:      { find: (id) => prisma.comment.findUnique({ where: { id }, select: { id: true, userId: true } }), owner: (t) => t.userId },
   GROUP_POST:   { find: (id) => prisma.communityPost.findUnique({ where: { id }, select: { id: true, authorId: true } }), owner: (t) => t.authorId },
+  JOB:          { find: (id) => prisma.job.findUnique({ where: { id }, select: { id: true, employerId: true } }), owner: (t) => t.employerId },
+  EVENT:        { find: (id) => prisma.event.findUnique({ where: { id }, select: { id: true, organizerId: true } }), owner: (t) => t.organizerId },
+  LEARN:        { find: (id) => prisma.learnItem.findUnique({ where: { id }, select: { id: true, sellerId: true } }), owner: (t) => t.sellerId },
+  SERVICE:      { find: (id) => prisma.service.findUnique({ where: { id }, select: { id: true, sellerId: true } }), owner: (t) => t.sellerId },
   COMMUNITY:    { find: (id) => prisma.community.findUnique({ where: { id }, select: { id: true, ownerId: true } }), owner: (t) => t.ownerId }
 };
 

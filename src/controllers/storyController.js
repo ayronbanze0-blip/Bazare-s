@@ -1,5 +1,6 @@
 'use strict';
 
+const { nomePublicacao } = require('../services/identidadeService');
 const { MAX_STORIES_PER_BAZAR_LIST } = require('../config/uploadLimits');
 
 const { ok, created, notFound, forbidden, serverError, badRequest } = require('../utils/response');
@@ -45,8 +46,8 @@ const list = async (req, res) => {
 
     const byBazar = new Map();
     for (const s of stories) {
-      const key = s.bazarId;
-      if (!byBazar.has(key)) byBazar.set(key, { bazar: s.bazar, seller: s.seller, stories: [], hasUnseen: false });
+      const key = s.bazarId || `autor:${s.sellerId}:${s.publisherName}`;
+      if (!byBazar.has(key)) byBazar.set(key, { bazar: s.bazar || { id: key, name: s.publisherName, slug: `autor-${s.sellerId}`, logoUrl: null }, seller: s.seller, stories: [], hasUnseen: false });
       const group = byBazar.get(key);
       if (group.stories.length >= MAX_STORIES_PER_BAZAR) continue;
       const seen = req.user ? (s.views?.length > 0) : false;
@@ -68,7 +69,7 @@ const list = async (req, res) => {
 // ─── SELLER: Publicar uma história ────────────────────────────────
 const create = async (req, res) => {
   try {
-    const bazar = await resolveBazar(req.params.idOrSlug);
+    const bazar = req.params.idOrSlug === '_autor' ? { id: null, sellerId: req.user.id, active: true } : await resolveBazar(req.params.idOrSlug);
     if (!bazar) return notFound(res, 'Bazar não encontrado.');
     if (bazar.sellerId !== req.user.id) return forbidden(res);
     // Mesma verificação aplicada em Product.create — um vendedor suspenso
@@ -142,6 +143,7 @@ const create = async (req, res) => {
     const story = await prisma.story.create({
       data: {
         bazarId: bazar.id,
+        publisherName: await nomePublicacao(req),
         sellerId: req.user.id,
         imageUrl, imagePublicId, videoUrl, videoPublicId,
         thumbnailUrl, thumbnailPublicId, videoDurationSec,
@@ -153,6 +155,7 @@ const create = async (req, res) => {
 
     return created(res, { story }, 'História publicada — fica visível durante 24h.');
   } catch (err) {
+    if (err.user) return badRequest(res, err.message);
     logger.error(`[Stories.create] ${err.message}`);
     return serverError(res);
   }

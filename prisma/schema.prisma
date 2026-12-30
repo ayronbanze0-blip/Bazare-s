@@ -11,6 +11,8 @@ datasource db {
 // USERS
 // ─────────────────────────────────────────────
 model User {
+  accountType String?
+  province    String?
   proUntil          DateTime?
   sokoVerifiedUntil  DateTime?
   sokoVerifiedPedido String?
@@ -302,6 +304,7 @@ model Bazar {
 // ─────────────────────────────────────────────
 model Product {
   id             String   @id @default(uuid())
+  publisherName String? // nome escolhido em «Publicar como»; vazio = o de sempre
   bazarId        String
   bazar          Bazar    @relation(fields: [bazarId], references: [id], onDelete: Cascade)
   sellerId       String
@@ -563,9 +566,10 @@ model Mention {
 // sem preço/stock, exclusivo de vendedores Premium)
 // ─────────────────────────────────────────────
 model Announcement {
+  publisherName String?
   id            String   @id @default(uuid())
-  bazarId       String
-  bazar         Bazar    @relation(fields: [bazarId], references: [id], onDelete: Cascade)
+  bazarId       String?
+  bazar         Bazar?    @relation(fields: [bazarId], references: [id], onDelete: Cascade)
   sellerId      String
   seller        User     @relation(fields: [sellerId], references: [id], onDelete: Cascade)
   text          String   @db.Text
@@ -655,9 +659,10 @@ model AnnouncementImage {
 // consultas — as linhas expiradas ficam na tabela mas nunca aparecem.
 // ─────────────────────────────────────────────
 model Story {
+  publisherName String?
   id            String   @id @default(uuid())
-  bazarId       String
-  bazar         Bazar    @relation(fields: [bazarId], references: [id], onDelete: Cascade)
+  bazarId       String?
+  bazar         Bazar?    @relation(fields: [bazarId], references: [id], onDelete: Cascade)
   sellerId      String
   seller        User     @relation(fields: [sellerId], references: [id], onDelete: Cascade)
   // Uma história tem imagem OU vídeo (nunca ambos) — nula consoante o
@@ -696,9 +701,10 @@ model Story {
 // ligados a um Produto para permitir "ver produto" a partir do reel.
 // ─────────────────────────────────────────────
 model Reel {
+  publisherName String?
   id            String   @id @default(uuid())
-  bazarId       String
-  bazar         Bazar    @relation(fields: [bazarId], references: [id], onDelete: Cascade)
+  bazarId       String?
+  bazar         Bazar?    @relation(fields: [bazarId], references: [id], onDelete: Cascade)
   sellerId      String
   seller        User     @relation(fields: [sellerId], references: [id], onDelete: Cascade)
   videoUrl      String?
@@ -1128,6 +1134,10 @@ enum ReportType {
   COMMENT
   GROUP_POST
   COMMUNITY
+  JOB
+  EVENT
+  LEARN
+  SERVICE
 }
 
 enum ReportStatus {
@@ -2251,6 +2261,10 @@ model Job {
   description  String
   zone         String
   contract     String
+  salaryMin    Int?
+  salaryMax    Int?
+  openings     Int?
+  applyBy      DateTime?
   featuredUntil    DateTime?
   featuredPedidoId String?
   status       String   @default("ACTIVA")
@@ -2271,6 +2285,9 @@ model JobApplication {
   message     String
   cvUrl       String?
   status      String   @default("ENVIADA")
+  history     Json     @default("[]")
+  interviewAt   DateTime?
+  interviewNote String?
   createdAt   DateTime @default(now())
   @@unique([jobId, candidateId])
 }
@@ -2289,6 +2306,7 @@ model Boost {
 
 model Event {
   id          String   @id @default(uuid())
+  publisherName String? // nome escolhido em «Publicar como»; vazio = o de sempre
   organizerId String
   title       String
   description String
@@ -2296,6 +2314,10 @@ model Event {
   startsAt    DateTime
   price       Float
   capacity    Int
+  maxPerBuyer Int?
+  category    String?
+  salesEndAt  DateTime?
+  ticketTypes Json?
   sold        Int      @default(0)
   status      String   @default("PENDENTE")
   createdAt   DateTime @default(now())
@@ -2311,6 +2333,7 @@ model Ticket {
   buyerId   String
   name      String
   code      String    @unique
+  type      String?
   price     Float
   fee       Float
   usedAt    DateTime?
@@ -2322,6 +2345,7 @@ model Ticket {
 
 model LearnItem {
   id          String    @id @default(uuid())
+  publisherName String? // nome escolhido em «Publicar como»; vazio = o de sempre
   sellerId    String
   type        String
   title       String
@@ -2344,12 +2368,15 @@ model LearnPurchase {
   buyerId   String
   price     Float
   fee       Float
+  progress    Int       @default(0)
+  completedAt DateTime?
   createdAt DateTime  @default(now())
   @@unique([itemId, buyerId])
   @@index([buyerId])
 }
 
 model AdCampaign {
+  advertiserName String?
   zone      String?
   id        String    @id @default(uuid())
   pedidoId  String    @unique
@@ -2362,6 +2389,7 @@ model AdCampaign {
   paid      Float
   status    String    @default("PENDENTE")
   endsAt    DateTime?
+  pausedAt  DateTime?
   views     Int       @default(0)
   clicks    Int       @default(0)
   createdAt DateTime  @default(now())
@@ -2414,6 +2442,8 @@ model ServiceRequest {
   date       DateTime?
   note       String
   price      Float?
+  rating     Int?
+  review     String?
   status     String    @default("PENDENTE")
   createdAt  DateTime  @default(now())
 
@@ -2438,4 +2468,73 @@ model CustomerNote {
   note     String
 
   @@id([sellerId, buyerId])
+}
+
+model BusinessProfile {
+  ownerId   String   @id
+  nome String
+  nomeLegal String?
+  tipo String?
+  categoria String?
+  descricao String?
+  provincia String?
+  morada String?
+  telefone String?
+  email String?
+  website String?
+  nuit String?
+  updatedAt DateTime @updatedAt
+}
+
+model BusinessMember {
+  ownerId  String
+  memberId String
+  role     String
+  accepted Boolean @default(false)
+  @@id([ownerId, memberId])
+  @@index([memberId])
+}
+
+model VerificationDocument {
+  id        String   @id @default(uuid())
+  userId    String
+  tipo      String
+  mime      String
+  data      Bytes
+  createdAt DateTime @default(now())
+  @@unique([userId, tipo])
+}
+
+// Base de talentos: só existe enquanto a pessoa consentir; sair apaga o registo.
+model TalentProfile {
+  userId    String   @id
+  name      String
+  title     String
+  zone      String
+  skills    String
+  phone     String
+  consentAt DateTime @default(now())
+
+  @@index([zone])
+}
+
+// Serviço é uma entidade própria: sem stock, carrinho nem encomenda.
+model Service {
+  id            String    @id @default(uuid())
+  slug          String?   @unique
+  sellerId      String
+  publisherName String?
+  name          String
+  description   String    @db.Text
+  price         Float
+  deliveryTime  String?
+  images        Json      @default("[]")
+  active        Boolean   @default(true)
+  views         Int       @default(0)
+  featuredUntil DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([sellerId])
+  @@index([active, createdAt])
 }

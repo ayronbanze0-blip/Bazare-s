@@ -8,6 +8,7 @@ const { walletMoneyLimiter } = require('../middleware/rateLimiter');
 const { ok, created, badRequest, forbidden, notFound, conflict, serverError } = require('../utils/response');
 const { sanitize } = require('../utils/helpers');
 const logger = require('../utils/logger');
+const { assinatura } = require('../services/identidadeService');
 
 const FEE_PCT = Number(process.env.LEARN_FEE_PCT) || 6;
 const TIPOS = ['AULA', 'CURSO', 'MENTORIA', 'LIVRO', 'OUTRO'];
@@ -21,7 +22,7 @@ const run = (fn) => (req, res) => fn(req, res).catch((e) => {
 });
 
 router.get('/', authenticate, run(async (req, res) => {
-  const publico = { id: true, sellerId: true, type: true, title: true, description: true, price: true, seats: true, sold: true, startsAt: true };
+  const publico = { id: true, sellerId: true, publisherName: true, type: true, title: true, description: true, price: true, seats: true, sold: true, startsAt: true };
   const [items, mine, bought] = await Promise.all([
     prisma.learnItem.findMany({ where: { active: true, OR: [{ startsAt: null }, { startsAt: { gt: new Date() } }] }, select: publico, orderBy: { createdAt: 'desc' }, take: 50 }),
     prisma.learnItem.findMany({ where: { sellerId: req.user.id }, include: { purchases: { select: { price: true, fee: true } } }, orderBy: { createdAt: 'desc' } }),
@@ -37,6 +38,7 @@ router.post('/', authenticate, run(async (req, res) => {
   const data = { sellerId: req.user.id, type: b.type, title: txt(b.title, 100), description: txt(b.description, 2000), content: String(b.content || '').trim().slice(0, 2000), price, seats, startsAt };
   if (!TIPOS.includes(data.type) || !data.title || !data.description || !data.content || !(price >= 0 && price <= 100000) || (seats !== null && !(seats > 0)) || (startsAt && !(startsAt > new Date()))) return badRequest(res, 'Verifica os campos.');
   if (b.direitos !== true) return badRequest(res, 'Confirma que tens os direitos sobre o conteúdo.');
+  data.publisherName = await assinatura(req.user.id, b.publishAs);
   await prisma.learnItem.create({ data });
   created(res, {});
 }));
@@ -59,6 +61,14 @@ router.post('/:id/buy', authenticate, walletMoneyLimiter, run(async (req, res) =
     if (fee > 0) await wallet.credit(tx, { ...ref, amount: fee, userId: admin.id, type: 'CREDITO_COMISSAO', description: `Comissão Soko Learn: ${i.title}` });
   });
   created(res, {});
+}));
+
+// Progresso de quem comprou (0 a 100). Aos 100 fica concluído.
+router.patch('/purchases/:id', authenticate, run(async (req, res) => {
+  const progress = Number(req.body.progress);
+  if (!Number.isInteger(progress) || progress < 0 || progress > 100) return badRequest(res, 'Progresso inválido.');
+  const r = await prisma.learnPurchase.updateMany({ where: { id: req.params.id, buyerId: req.user.id }, data: { progress, completedAt: progress === 100 ? new Date() : null } });
+  r.count ? ok(res) : notFound(res);
 }));
 
 // Retirar da venda (criador ou admin). Quem comprou mantém o acesso.

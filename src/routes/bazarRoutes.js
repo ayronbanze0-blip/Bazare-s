@@ -22,6 +22,7 @@ const bazarValidation = [
 
 // Visitantes sem sessão: mesma listagem servida da memória durante 20 s (ver middleware/publicCache.js).
 const anonCache = require('../middleware/publicCache').publicCache({ ttlMs: 20 * 1000 });
+const semBazarOu = (mw) => (req, res, next) => (req.params.idOrSlug === '_autor' ? next() : mw(req, res, next));
 router.get('/', anonCache, ctrl.list);
 router.get('/me', authenticate, isSeller, ctrl.myBazar);
 router.get('/ranking', anonCache, ctrl.ranking);
@@ -38,14 +39,14 @@ router.post('/:idOrSlug/follow', authenticate, ctrl.toggleFollow);
 router.get('/:idOrSlug/announcements', announcementCtrl.list);
 router.get('/:idOrSlug/announcements/:announcementId', authenticate, isSeller, announcementCtrl.getOne);
 // Até MAX_IMAGES_PER_POST (20) fotos por anúncio (campo multipart "images"), como pedido em anuncio.html.
-router.post('/:idOrSlug/announcements', authenticate, isSeller, upload.array('images', MAX_IMAGES_PER_POST), announcementCtrl.create);
+router.post('/:idOrSlug/announcements', authenticate, semBazarOu(isSeller), upload.array('images', MAX_IMAGES_PER_POST), announcementCtrl.create);
 router.put('/:idOrSlug/announcements/:announcementId', authenticate, isSeller, upload.array('images', MAX_IMAGES_PER_POST), announcementCtrl.update);
 router.delete('/:idOrSlug/announcements/:announcementId', authenticate, isSeller, announcementCtrl.remove);
 
 // Histórias: imagem OU vídeo no mesmo endpoint (campos "image" / "video").
 router.post(
   '/:idOrSlug/stories',
-  authenticate, isSeller,
+  authenticate, semBazarOu(isSeller),
   uploadMedia.fields([{ name: 'image', maxCount: 1 }, { name: 'video', maxCount: 1 }]),
   storyCtrl.create
 );
@@ -55,7 +56,7 @@ router.get('/:idOrSlug/reels', optionalAuth, reelCtrl.list);
 router.get('/:idOrSlug/reels/:reelId', authenticate, isSeller, reelCtrl.getOne);
 router.post(
   '/:idOrSlug/reels',
-  authenticate, isSeller,
+  authenticate, semBazarOu(isSeller),
   uploadMedia.fields([{ name: 'video', maxCount: 1 }, { name: 'image', maxCount: 1 }, { name: 'images', maxCount: MAX_IMAGES_PER_POST }]),
   reelCtrl.create
 );

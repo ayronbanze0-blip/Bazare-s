@@ -25,16 +25,8 @@ router.get('/me', authenticate, async (req, res) => {
 router.post('/subscribe', authenticate, walletMoneyLimiter, async (req, res) => {
   try {
     const admin = await wallet.getPlatformAdmin(prisma);
-    const proUntil = await prisma.$transaction(async (tx) => {
-      const u = await tx.user.findUnique({ where: { id: req.user.id }, select: { proUntil: true } });
-      const end = new Date(Math.max(Date.now(), u.proUntil?.getTime() || 0) + 30 * 864e5);
-      const ref = { amount: pro.PRICE, referenceType: 'PRO', referenceId: req.user.id };
-      await wallet.debit(tx, { ...ref, userId: req.user.id, type: 'DEBITO_PRO', description: 'Sokofy Pro (30 dias)' });
-      await wallet.credit(tx, { ...ref, userId: admin.id, type: 'CREDITO_PRO', description: 'Subscrição Sokofy Pro' });
-      await tx.user.update({ where: { id: req.user.id }, data: { proUntil: end } });
-      return end;
-    });
-    ok(res, { proUntil });
+    const r = await prisma.$transaction((tx) => pro.subscribe(tx, wallet, { userId: req.user.id, adminId: admin.id, pedidoId: req.body?.pedidoId }));
+    ok(res, { proUntil: r.proUntil });
   } catch (e) { fail(res, e); }
 });
 

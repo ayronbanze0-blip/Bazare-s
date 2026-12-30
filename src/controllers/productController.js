@@ -20,6 +20,7 @@ const { makeStage } = require('../utils/resilience');
 const stage = makeStage('Products');
 
 const prisma = require('../config/database');
+const { nomePublicacao } = require('../services/identidadeService');
 
 // ─── Marca isFavorite em cada produto de uma lista, numa única query ────
 // Antes disto, listagens (list/featured/related) nunca calculavam
@@ -256,6 +257,7 @@ const create = async (req, res) => {
     // Corre antes de gravar. Se a IA estiver indisponível, moderateProduct
     // devolve blocked=false (falha aberta) — não deixamos a plataforma
     // parada por causa de um problema no serviço externo de IA.
+    if (category === 'Serviços') return badRequest(res, 'Um serviço não é um produto. Publica-o em Soko Services.');
     const moderation = await aiSvc.moderateProduct({ name, description, category, price });
     if (moderation.blocked) {
       return badRequest(res, `Anúncio recusado pela moderação: ${moderation.reason}`);
@@ -270,6 +272,8 @@ const create = async (req, res) => {
       return badRequest(res, 'Já tens um produto activo com este nome. Edita o existente ou usa um nome diferente.');
     }
 
+    const publisherName = await nomePublicacao(req); // recusa antes de gravar seja o que for
+
     const slug = await uniqueProductSlug(
       { name: sanitize(name), location: location || req.user.location },
       async (candidate) => {
@@ -282,6 +286,7 @@ const create = async (req, res) => {
       data: {
         bazarId: bazar.id,
         sellerId: req.user.id,
+        publisherName,
         name: sanitize(name),
         slug,
         description: sanitize(description),
@@ -346,6 +351,7 @@ const create = async (req, res) => {
       : 'Produto criado com sucesso.';
     return created(res, { product: full, imageUploadErrors, detalhesGuardados }, message);
   } catch (err) {
+    if (err.user) return badRequest(res, err.message);
     logger.error(`[Products.create] ${err.message}`);
     return serverError(res);
   }
@@ -362,6 +368,7 @@ const update = async (req, res) => {
     if (product.sellerId !== req.user.id && req.user.role !== 'ADMIN') return forbidden(res);
 
     const { name, description, price, category, stock, condition, size, color, location, deliveryMethod, active } = req.body;
+    if (category === 'Serviços' || product.category === 'Serviços') return badRequest(res, 'Um serviço não é um produto. Publica-o em Soko Services.');
 
     // `Boolean("false")` === true em JS — active="false" vindo de
     // multipart/form-data ficava a ACTIVAR o produto em vez de o
@@ -381,9 +388,13 @@ const update = async (req, res) => {
       return badRequest(res, 'Stock inválido.');
     }
 
+    // Sem publishAs a assinatura não muda; «bazar» volta ao nome do bazar.
+    const assinado = req.body.publishAs ? { publisherName: await nomePublicacao(req) } : {};
+
     const updated = await prisma.product.update({
       where: { id: product.id },
       data: {
+        ...assinado,
         ...(name && { name: sanitize(name) }),
         ...(description && { description: sanitize(description) }),
         ...(price != null && { price: parseFloat(price) }),
@@ -431,6 +442,7 @@ const update = async (req, res) => {
     }
     return ok(res, { product: updated, imageUploadErrors, detalhesGuardados }, message);
   } catch (err) {
+    if (err.user) return badRequest(res, err.message);
     logger.error(`[Products.update] ${err.message}`);
     return serverError(res);
   }
@@ -497,6 +509,7 @@ const toggle = async (req, res) => {
     const product = await prisma.product.findUnique({ where: { id: req.params.id } });
     if (!product) return notFound(res);
     if (product.sellerId !== req.user.id && req.user.role !== 'ADMIN') return forbidden(res);
+    if (product.category === 'Serviços') return badRequest(res, 'Um serviço não é um produto. Gere-o em Soko Services.');
     const updated = await prisma.product.update({
       where: { id: product.id },
       data: { active: !product.active }
@@ -516,6 +529,7 @@ const toggleStock = async (req, res) => {
     const product = await prisma.product.findUnique({ where: { id: req.params.id } });
     if (!product) return notFound(res);
     if (product.sellerId !== req.user.id && req.user.role !== 'ADMIN') return forbidden(res);
+    if (product.category === 'Serviços') return badRequest(res, 'Um serviço não é um produto. Gere-o em Soko Services.');
 
     const isOutOfStock = product.stock <= 0;
     let updated;
