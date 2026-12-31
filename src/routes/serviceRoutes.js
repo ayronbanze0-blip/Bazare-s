@@ -11,6 +11,7 @@ const { uploadLimiter } = require('../middleware/rateLimiter');
 const { ok, created, badRequest, forbidden, notFound, serverError } = require('../utils/response');
 const { sanitize } = require('../utils/helpers');
 const logger = require('../utils/logger');
+const { semSuspensos, estaSuspenso } = require('../utils/suspensos');
 
 const MAX_FOTOS = 8;
 const txt = (v, max) => sanitize(String(v || '')).trim().slice(0, max);
@@ -35,9 +36,12 @@ async function apresentar(lista) {
 }
 
 router.get('/', run(async (req, res) => {
-  const lista = await prisma.service.findMany({ where: { active: true }, orderBy: { createdAt: 'desc' }, take: 100 });
+  const seller = typeof req.query.seller === 'string' ? req.query.seller : ''; // perfil público de quem presta
+  const category = txt(req.query.category, 40), zone = txt(req.query.zone, 40);
+  const lista = await prisma.service.findMany({ where: { active: true, ...(seller && { sellerId: seller }), ...(category && { category }), ...(zone && { zone: { contains: zone, mode: 'insensitive' } }) }, orderBy: { createdAt: 'desc' }, take: 100 });
+  const visiveis = await semSuspensos(prisma, lista, 'sellerId');
   const agora = Date.now(), destaque = (s) => (s.featuredUntil?.getTime() > agora ? 1 : 0);
-  ok(res, { services: await apresentar(lista.sort((a, b) => destaque(b) - destaque(a))) });
+  ok(res, { services: await apresentar(visiveis.sort((a, b) => destaque(b) - destaque(a))) });
 }));
 
 router.get('/mine', authenticate, run(async (req, res) => {
@@ -47,14 +51,14 @@ router.get('/mine', authenticate, run(async (req, res) => {
 router.get('/:id', optionalAuth, run(async (req, res) => {
   const s = await prisma.service.findFirst({ where: { OR: [{ id: req.params.id }, { slug: req.params.id }] } });
   const dono = s && req.user && (req.user.id === s.sellerId || req.user.role === 'ADMIN');
-  if (!s || (!s.active && !dono)) return notFound(res, 'Serviço não encontrado.');
+  if (!s || (!dono && (!s.active || await estaSuspenso(prisma, s.sellerId)))) return notFound(res, 'Serviço não encontrado.');
   if (!dono) await prisma.service.updateMany({ where: { id: s.id }, data: { views: { increment: 1 } } });
   ok(res, { service: (await apresentar([s]))[0] });
 }));
 
 // Valida os campos e passa pela mesma moderação dos anúncios.
 async function campos(body) {
-  const data = { name: txt(body.name, 120), description: txt(body.description, 3000), price: Math.round(Number(body.price) * 100) / 100, deliveryTime: txt(body.deliveryTime, 80) || null };
+  const data = { name: txt(body.name, 120), description: txt(body.description, 3000), price: Math.round(Number(body.price) * 100) / 100, deliveryTime: txt(body.deliveryTime, 80) || null, category: txt(body.category, 40) || null, zone: txt(body.zone, 40) || null };
   if (data.name.length < 3 || data.description.length < 10 || !(data.price > 0 && data.price <= 10000000)) throw Object.assign(new Error('Verifica o nome, a descrição e o preço.'), { user: true });
   const m = await aiSvc.moderateProduct({ name: data.name, description: data.description, category: 'Serviços', price: data.price });
   if (m.blocked) throw Object.assign(new Error(`Serviço recusado pela moderação: ${m.reason}`), { user: true });

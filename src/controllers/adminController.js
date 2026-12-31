@@ -12,6 +12,8 @@ const logger = require('../utils/logger');
 
 const prisma = require('../config/database');
 const { deleteUserData } = require('../services/accountDeletionService');
+const moderacao = require('../services/moderacaoService');
+const { impedimentos } = require('../services/accountBlockers');
 const { forceDisconnectUser } = require('../sockets/chatSocket');
 
 // Projecção segura de um utilizador para respostas do painel admin — nunca
@@ -363,7 +365,7 @@ const listReports = async (req, res) => {
       }),
       prisma.report.count({ where })
     ]);
-    return ok(res, { reports, meta: paginateMeta(total, page, limit) });
+    return ok(res, { reports: await moderacao.comExcertos(prisma, reports), meta: paginateMeta(total, page, limit) });
   } catch (err) {
     logger.error(`[Admin.listReports] ${err.message}`);
     return serverError(res);
@@ -376,10 +378,22 @@ const resolveReport = async (req, res) => {
     const resolution = req.body.resolution ? sanitize(req.body.resolution).slice(0, 1000) : req.body.resolution;
     if (!['RESOLVIDA', 'ARQUIVADA', 'EM_ANALISE'].includes(status)) return badRequest(res, 'Estado inválido.');
 
+    let removido = null;
+    if (req.body.remover === true) {
+      const antes = await prisma.report.findUnique({ where: { id: req.params.id } });
+      if (!antes) return notFound(res, 'Denúncia não encontrada.');
+      removido = await moderacao.remover(prisma, antes);
+      if (!removido) return badRequest(res, 'Este conteúdo já não existe ou não pode ser removido aqui.');
+      audit.record(req, 'ADMIN_CONTENT_REMOVE', { entity: antes.type, entityId: antes.targetId, oldValue: removido.copia });
+      notifSvc.push(removido.donoId, { type: 'WARNING', title: 'Conteúdo removido', message: 'Um conteúdo seu foi removido por violar as regras. Pode contestar no suporte.', link: '/suporte' });
+    }
+
     const report = await prisma.report.update({
       where: { id: req.params.id },
       data: { status, resolution, resolvedAt: new Date(), resolvedBy: req.user.id }
     });
+    // Quem denunciou fica a saber que houve resposta.
+    if (status !== 'EM_ANALISE') notifSvc.push(report.reporterId, { type: 'INFO', title: 'A sua denúncia foi analisada', message: removido ? 'O conteúdo foi removido. Obrigado.' : status === 'ARQUIVADA' ? 'Não encontrámos uma violação das regras.' : 'Tomámos as medidas adequadas. Obrigado.' });
 
     audit.record(req, 'ADMIN_REPORT_RESOLVE', { entity: 'Report', entityId: report.id, newValue: { status } });
     return ok(res, { report }, `Denúncia ${status.toLowerCase().replace('_', ' ')}.`);
@@ -497,6 +511,9 @@ const deleteUser = async (req, res) => {
     const user = await prisma.user.findUnique({ where: { id: req.params.id } });
     if (!user) return notFound(res);
     if (user.role === 'ADMIN') return badRequest(res, 'Não é possível eliminar um administrador.');
+
+    const falta = await impedimentos(prisma, user.id);
+    if (falta.length) return conflict(res, `Não é possível eliminar ainda. ${falta.map((x) => x.message).join(' ')}`);
 
     await prisma.$transaction((tx) => deleteUserData(tx, user.id));
 

@@ -29,6 +29,9 @@ const block = async (req, res) => {
 
       // Remove qualquer relação de "seguir" nos dois sentidos — não faz
       // sentido continuar a seguir (ou ser seguido por) alguém bloqueado.
+      // Bloquear também desfaz a amizade e os pedidos pendentes.
+      await tx.friendship.deleteMany({ where: { OR: [{ requesterId: req.user.id, addresseeId: blockedId }, { requesterId: blockedId, addresseeId: req.user.id }] } });
+      await tx.userFollow.deleteMany({ where: { OR: [{ followerId: req.user.id, followingId: blockedId }, { followerId: blockedId, followingId: req.user.id }] } });
       if (target.bazar) {
         await tx.follow.deleteMany({ where: { userId: req.user.id, bazarId: target.bazar.id } });
       }

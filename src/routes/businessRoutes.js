@@ -3,10 +3,15 @@
 const router = require('express').Router();
 const prisma = require('../config/database');
 const { authenticate } = require('../middleware/auth');
-const { ok, badRequest, serverError } = require('../utils/response');
+const { ok, badRequest, notFound, serverError } = require('../utils/response');
 const { sanitize } = require('../utils/helpers');
 const { identidades } = require('../services/identidadeService');
 const { PAPEIS, pode, permissoesDe } = require('../utils/permissoes');
+const uploadSvc = require('../services/uploadService');
+const { uploadLimiter } = require('../middleware/rateLimiter');
+const { semSuspensos, estaSuspenso } = require('../utils/suspensos');
+// O que um visitante vê. NUIT e nome legal nunca saem daqui.
+const PUBLICO = { ownerId: true, nome: true, tipo: true, categoria: true, descricao: true, provincia: true, morada: true, telefone: true, email: true, website: true, logoUrl: true, coverUrl: true };
 const CAMPOS = { nome: 80, nomeLegal: 120, tipo: 40, categoria: 60, descricao: 600, provincia: 40, morada: 160, telefone: 20, email: 120, website: 200, nuit: 20 };
 
 // Dono do perfil: a própria conta, ou uma empresa onde o papel permite editar o perfil (convite aceite).
@@ -28,6 +33,38 @@ router.delete('/posts/:tipo/:id', authenticate, seguro(async (req, res) => {
   if (!m) return badRequest(res, 'Tipo inválido.');
   await prisma[m].deleteMany({ where: { id: req.params.id, sellerId: req.user.id, bazarId: null } });
   ok(res, {});
+}));
+
+// Descobrir empresas: só as que o dono decidiu mostrar.
+router.get('/public', seguro(async (req, res) => {
+  const q = String(req.query.q || '').trim().slice(0, 60), provincia = String(req.query.provincia || '').trim().slice(0, 40);
+  const where = { publico: true };
+  if (q) where.OR = ['nome', 'descricao', 'categoria'].map((c) => ({ [c]: { contains: q, mode: 'insensitive' } }));
+  if (provincia) where.provincia = { contains: provincia, mode: 'insensitive' };
+  const lista = await prisma.businessProfile.findMany({ where, select: PUBLICO, orderBy: { updatedAt: 'desc' }, take: 60 });
+  ok(res, { empresas: await semSuspensos(prisma, lista, 'ownerId') });
+}));
+router.get('/public/:ownerId', seguro(async (req, res) => {
+  const ownerId = req.params.ownerId;
+  const empresa = await prisma.businessProfile.findFirst({ where: { ownerId, publico: true }, select: PUBLICO });
+  if (!empresa || await estaSuspenso(prisma, ownerId)) return notFound(res, 'Empresa não encontrada.');
+  const [servicos, vagas, loja] = await Promise.all([
+    prisma.service.findMany({ where: { sellerId: ownerId, publisherName: empresa.nome, active: true }, select: { id: true, name: true, price: true }, take: 20 }),
+    prisma.job.findMany({ where: { employerId: ownerId, company: empresa.nome, status: 'ACTIVA', expiresAt: { gt: new Date() } }, select: { id: true, title: true, zone: true }, take: 20 }),
+    prisma.bazar.findFirst({ where: { sellerId: ownerId, active: true }, select: { slug: true, name: true } }),
+  ]);
+  ok(res, { empresa, servicos, vagas, loja });
+}));
+
+router.post('/me/imagem/:qual', authenticate, uploadLimiter, uploadSvc.upload.single('image'), seguro(async (req, res) => {
+  const campo = { logo: 'logoUrl', capa: 'coverUrl' }[req.params.qual];
+  if (!campo || !req.file) return badRequest(res, 'Escolha uma imagem.');
+  const ownerId = await dono(req);
+  if (!ownerId) return badRequest(res, 'Sem permissão.');
+  if (!(await prisma.businessProfile.findUnique({ where: { ownerId }, select: { ownerId: true } }))) return badRequest(res, 'Guarde primeiro os dados da empresa.');
+  const [foto] = await uploadSvc.uploadMany([req.file], 'bazares/business');
+  if (!foto?.ok) return badRequest(res, foto?.error || 'Não foi possível guardar a imagem.');
+  ok(res, { perfil: await prisma.businessProfile.update({ where: { ownerId }, data: { [campo]: foto.url } }) });
 }));
 
 router.get('/identities', authenticate, seguro(async (req, res) => ok(res, { identidades: await identidades(req.user.id) })));
@@ -72,6 +109,10 @@ router.put('/me', authenticate, async (req, res) => {
     if (!data.nome) return badRequest(res, 'Indica o nome comercial.');
     const ownerId = await dono(req);
     if (!ownerId) return badRequest(res, 'Sem permissão.');
+    // Duas contas não podem usar o mesmo nome comercial.
+    const outra = await prisma.businessProfile.findFirst({ where: { nome: { equals: data.nome, mode: 'insensitive' }, ownerId: { not: ownerId } }, select: { ownerId: true } });
+    if (outra) return badRequest(res, 'Esse nome comercial já está a ser usado.');
+    if (typeof req.body.publico === 'boolean') data.publico = req.body.publico;
     ok(res, { perfil: await prisma.businessProfile.upsert({ where: { ownerId }, create: { ownerId, ...data }, update: data }) });
   } catch (e) { serverError(res); }
 });

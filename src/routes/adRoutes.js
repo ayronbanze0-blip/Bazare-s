@@ -1,6 +1,8 @@
 'use strict';
 
 const router = require('express').Router();
+const notif = require('../services/notificationService');
+const { semSuspensos } = require('../utils/suspensos');
 const audit = require('../services/auditService');
 const prisma = require('../config/database');
 const wallet = require('../services/walletService');
@@ -36,7 +38,7 @@ router.get('/serve', run(async (req, res) => {
   // Sem zona = o país inteiro. Com zona, só vê quem tem essa cidade na localização.
   const norm = (v) => String(v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const aqui = norm(req.query.zone);
-  const activos = await prisma.adCampaign.findMany({ where, take: 500, select: { id: true, zone: true } });
+  const activos = await semSuspensos(prisma, await prisma.adCampaign.findMany({ where, take: 500, select: { id: true, zone: true, ownerId: true } }), 'ownerId');
   const podem = activos.filter((a) => !a.zone || aqui.includes(norm(a.zone)));
   if (!podem.length) return ok(res, { ad: null });
   const ad = await prisma.adCampaign.findUnique({ where: { id: podem[Math.floor(Math.random() * podem.length)].id }, select: { id: true, title: true, text: true, link: true, imageUrl: true, advertiserName: true } });
@@ -110,6 +112,22 @@ router.post('/:id/pause', authenticate, run(async (req, res) => {
   r.count ? ok(res) : badRequest(res, 'A campanha mudou entretanto.');
 }));
 
+// O dono desiste antes da análise e recebe o valor por inteiro.
+router.post('/:id/cancel', authenticate, run(async (req, res) => {
+  const c = await prisma.adCampaign.findFirst({ where: { id: req.params.id, ownerId: req.user.id } });
+  if (!c) return badRequest(res, 'Campanha inexistente.');
+  const admin = await wallet.getPlatformAdmin(prisma);
+  const done = await prisma.$transaction(async (tx) => {
+    const r = await tx.adCampaign.updateMany({ where: { id: c.id, status: 'PENDENTE' }, data: { status: 'CANCELADA' } });
+    if (!r.count) return false;
+    const ref = { amount: c.paid, referenceType: 'AD', referenceId: c.id };
+    await wallet.debit(tx, { ...ref, userId: admin.id, type: 'DEBITO_PROMOCAO', description: `Reembolso de campanha: ${c.title}` });
+    await wallet.credit(tx, { ...ref, userId: c.ownerId, type: 'ESTORNO', description: `Campanha cancelada: ${c.title}` });
+    return true;
+  });
+  done ? ok(res) : badRequest(res, 'Só pode cancelar antes da análise.');
+}));
+
 // Aprovar, ou rejeitar com reembolso total (admin).
 router.post('/:id/review', authenticate, isAdmin, run(async (req, res) => {
   const c = await prisma.adCampaign.findUnique({ where: { id: req.params.id } });
@@ -126,6 +144,7 @@ router.post('/:id/review', authenticate, isAdmin, run(async (req, res) => {
     }
     return true;
   });
+  if (done) Promise.resolve(notif.push(c.ownerId, { type: approve ? 'SUCCESS' : 'WARNING', title: approve ? 'Anúncio aprovado' : 'Anúncio rejeitado', message: approve ? c.title : `${c.title}. O valor voltou à sua carteira.`, link: '/ads' })).catch((e) => logger.warn(`[Ads.notif] ${e.message}`));
   if (done) audit.record(req, approve ? 'AD_APPROVE' : 'AD_REJECT', { entity: 'AdCampaign', entityId: c.id });
   done ? ok(res) : badRequest(res, 'Campanha já tratada.');
 }));

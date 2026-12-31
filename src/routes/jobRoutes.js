@@ -1,12 +1,14 @@
 'use strict';
 
 const router = require('express').Router();
+const { semSuspensos, estaSuspenso } = require('../utils/suspensos');
 const prisma = require('../config/database');
 const { authenticate } = require('../middleware/auth');
 const { ok, created, badRequest, forbidden, notFound, conflict, serverError } = require('../utils/response');
 const { sanitize } = require('../utils/helpers');
 const logger = require('../utils/logger');
 const audit = require('../services/auditService');
+const notif = require('../services/notificationService');
 const { assinatura } = require('../services/identidadeService');
 
 const pro = require('../services/proService');
@@ -23,6 +25,9 @@ const inteiro = (v, min, max) => {
   if (!Number.isInteger(n) || n < min || n > max) throw Object.assign(new Error('Verifica o salário e o número de vagas.'), { user: true });
   return n;
 };
+// A notificação nunca faz falhar o pedido.
+const avisar = (userId, title, message) => Promise.resolve(notif.push(userId, { type: 'INFO', category: 'system', title, message, link: '/vagas?aba=minhas' })).catch((e) => logger.warn(`[Jobs.notif] ${e.message}`));
+const AVISO_ESTADO = { PRE_SELECIONADA: 'Foi pré-selecionado', ACEITE: 'A sua candidatura foi aceite', RECUSADA: 'A sua candidatura não avançou' };
 const marca = (status) => ({ status, at: new Date().toISOString() });
 const run = (fn) => (req, res) => fn(req, res).catch((e) => {
   if (e.code === 'P2002') return conflict(res, 'Este pedido já foi enviado.');
@@ -35,10 +40,12 @@ router.get('/', run(async (req, res) => {
   const zone = txt(req.query.zone, 60);
   const now = new Date();
   const where = { status: 'ACTIVA', expiresAt: { gt: now }, ...(zone && { zone: { contains: zone, mode: 'insensitive' } }) };
-  const select = { id: true, company: true, title: true, description: true, zone: true, contract: true, salaryMin: true, salaryMax: true, openings: true, applyBy: true, expiresAt: true };
+  const select = { id: true, employerId: true, company: true, title: true, description: true, zone: true, contract: true, salaryMin: true, salaryMax: true, openings: true, applyBy: true, expiresAt: true };
   const top = await prisma.job.findMany({ where: { ...where, featuredUntil: { gt: now } }, orderBy: { featuredUntil: 'desc' }, take: 10, select });
   const rest = await prisma.job.findMany({ where: { ...where, id: { notIn: top.map((x) => x.id) } }, orderBy: { createdAt: 'desc' }, take: 50 - top.length, select });
-  ok(res, { jobs: [...top.map((x) => ({ ...x, featured: true })), ...rest], featurePrices: DESTAQUE });
+  const visiveis = await semSuspensos(prisma, [...top.map((x) => ({ ...x, featured: true })), ...rest], 'employerId');
+  // O id do empregador só serve para o filtro; não sai na resposta.
+  ok(res, { jobs: visiveis.map(({ employerId, ...j }) => j), featurePrices: DESTAQUE });
 }));
 
 // Base de talentos. Estas rotas ficam antes das de «/:id».
@@ -131,7 +138,7 @@ router.post('/', authenticate, run(async (req, res) => {
 
 router.post('/:id/apply', authenticate, run(async (req, res) => {
   const job = await prisma.job.findFirst({ where: { id: req.params.id, status: 'ACTIVA', expiresAt: { gt: new Date() } } });
-  if (!job) return notFound(res, 'Vaga indisponível.');
+  if (!job || await estaSuspenso(prisma, job.employerId)) return notFound(res, 'Vaga indisponível.');
   if (job.applyBy && job.applyBy <= new Date()) return badRequest(res, 'O prazo das candidaturas terminou.');
   if (job.employerId === req.user.id) return badRequest(res, 'Não podes candidatar-te à tua vaga.');
   const name = txt(req.body.name, 80), phone = txt(req.body.phone, 20), message = txt(req.body.message, 1000), cvUrl = String(req.body.cvUrl || '').trim().slice(0, 300);
@@ -146,6 +153,7 @@ router.post('/:id/apply', authenticate, run(async (req, res) => {
   } else {
     await prisma.jobApplication.create({ data: { ...dados, jobId: job.id, candidateId: req.user.id, history: [marca('ENVIADA')] } });
   }
+  avisar(job.employerId, 'Nova candidatura', `${name} candidatou-se a «${job.title}».`);
   created(res, {});
 }));
 
@@ -164,7 +172,9 @@ router.patch('/applications/:id', authenticate, run(async (req, res) => {
   if (!c) return notFound(res);
   if (c.status === req.body.status) return ok(res);
   const r = await prisma.jobApplication.updateMany({ where: { id: c.id, status: c.status }, data: { status: req.body.status, history: [...(c.history || []), marca(req.body.status)] } });
-  r.count ? ok(res) : conflict(res, 'A candidatura mudou entretanto. Actualiza a página.');
+  if (!r.count) return conflict(res, 'A candidatura mudou entretanto. Actualiza a página.');
+  if (AVISO_ESTADO[req.body.status]) avisar(c.candidateId, AVISO_ESTADO[req.body.status], 'Veja o estado em «As minhas».');
+  ok(res);
 }));
 
 // Marcar, mudar ou desmarcar (at vazio) a entrevista de uma candidatura.
@@ -175,7 +185,10 @@ router.put('/applications/:id/interview', authenticate, run(async (req, res) => 
     where: { id: req.params.id, job: { employerId: req.user.id }, status: { notIn: ['RETIRADA', 'RECUSADA'] } },
     data: { interviewAt: at, interviewNote: at ? txt(req.body.note, 200) || null : null }
   });
-  r.count ? ok(res) : notFound(res);
+  if (!r.count) return notFound(res);
+  const c = await prisma.jobApplication.findFirst({ where: { id: req.params.id }, select: { candidateId: true } });
+  if (c) avisar(c.candidateId, at ? 'Entrevista marcada' : 'Entrevista desmarcada', 'Veja os detalhes em «As minhas».');
+  ok(res);
 }));
 
 // O candidato retira a própria candidatura; o contacto deixa de ser visível ao empregador.
@@ -186,7 +199,40 @@ router.delete('/applications/:id', authenticate, run(async (req, res) => {
   r.count ? ok(res) : conflict(res, 'A candidatura mudou entretanto. Actualiza a página.');
 }));
 
+// Renovar por mais 30 dias (grátis, como publicar): só perto do fim ou depois de expirar.
+router.post('/:id/renew', authenticate, run(async (req, res) => {
+  const job = await prisma.job.findFirst({ where: { id: req.params.id, employerId: req.user.id, status: { in: ['ACTIVA', 'PAUSADA'] } } });
+  if (!job) return notFound(res, 'Vaga indisponível.');
+  if (job.expiresAt.getTime() - Date.now() > 7 * 864e5) return badRequest(res, 'Só pode renovar nos últimos 7 dias.');
+  const activas = await prisma.job.count({ where: { employerId: req.user.id, id: { not: job.id }, status: 'ACTIVA', expiresAt: { gt: new Date() } } });
+  const max = (await pro.isPro(prisma, req.user.id)) ? 20 : MAX_ACTIVAS;
+  if (activas >= max) return badRequest(res, `Só podes ter ${max} vagas activas.`);
+  const expiresAt = new Date(Date.now() + 30 * 864e5);
+  await prisma.job.update({ where: { id: job.id }, data: { status: 'ACTIVA', expiresAt, ...(job.applyBy && job.applyBy <= new Date() && { applyBy: null }) } });
+  ok(res, { expiresAt });
+}));
+
+// Vaga preenchida: fecha e avisa quem ainda esperava resposta.
+router.post('/:id/filled', authenticate, run(async (req, res) => {
+  const r = await prisma.job.updateMany({ where: { id: req.params.id, employerId: req.user.id, status: { in: ['ACTIVA', 'PAUSADA'] } }, data: { status: 'PREENCHIDA' } });
+  if (!r.count) return notFound(res, 'Vaga indisponível.');
+  const espera = await prisma.jobApplication.findMany({ where: { jobId: req.params.id, status: { in: ['ENVIADA', 'VISTA', 'PRE_SELECIONADA'] } }, select: { candidateId: true } });
+  for (const c of espera) avisar(c.candidateId, 'Vaga preenchida', 'Uma vaga a que se candidatou já foi preenchida.');
+  ok(res);
+}));
+
 // Retirar vaga (dono, ou admin em caso de vaga falsa).
+router.put('/:id', authenticate, run(async (req, res) => {
+  const job = await prisma.job.findUnique({ where: { id: req.params.id } });
+  if (!job) return notFound(res);
+  if (job.employerId !== req.user.id) return forbidden(res);
+  if (!['ACTIVA', 'PAUSADA'].includes(job.status)) return badRequest(res, 'Esta vaga já não pode ser editada.');
+  const data = { title: txt(req.body.title, 100), description: txt(req.body.description, 2000), zone: txt(req.body.zone, 60) };
+  if (!data.title || !data.description || !data.zone) return badRequest(res, 'Preenche todos os campos.');
+  await prisma.job.update({ where: { id: job.id }, data });
+  ok(res);
+}));
+
 router.delete('/:id', authenticate, run(async (req, res) => {
   const job = await prisma.job.findUnique({ where: { id: req.params.id } });
   if (!job) return notFound(res);

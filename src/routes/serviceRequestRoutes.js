@@ -6,8 +6,9 @@ const { ok, created, badRequest, notFound, serverError, conflict } = require('..
 const { sanitize } = require('../utils/helpers');
 const { transicao } = require('../utils/serviceRequest');
 const notif = require('../services/notificationService');
+const { estaSuspenso } = require('../utils/suspensos');
 
-const AVISOS = { confirmar: 'Reserva confirmada', propor: 'Recebeu um orçamento', aceitar: 'Orçamento aceite', recusar: 'Pedido recusado', cancelar: 'Pedido cancelado', concluir: 'Serviço concluído' };
+const AVISOS = { confirmar: 'Reserva confirmada', propor: 'Recebeu um orçamento', aceitar: 'Orçamento aceite', recusar: 'Pedido recusado', cancelar: 'Pedido cancelado', concluir: 'Serviço concluído', desistir: 'O prestador cancelou o serviço' };
 // A notificação nunca faz falhar o pedido.
 const avisar = (userId, title, message) => Promise.resolve(notif.push(userId, { type: 'ORDER', title, message, link: '/business?folha=pedidos' })).catch((e) => logger.warn(`[ServiceRequests.notif] ${e.message}`));
 
@@ -36,6 +37,7 @@ router.post('/', authenticate, seguro(async (req, res) => {
   const s = await prisma.service.findUnique({ where: { id: serviceId }, select: { sellerId: true, active: true } });
   if (!s || !s.active) return notFound(res, 'Serviço não encontrado.');
   if (s.sellerId === req.user.id) return badRequest(res, 'Não pode pedir o seu próprio serviço.');
+  if (await estaSuspenso(prisma, s.sellerId)) return notFound(res, 'Serviço não encontrado.');
   const abertos = await prisma.serviceRequest.count({ where: { serviceId, clientId: req.user.id, status: { in: ['PENDENTE', 'PROPOSTA'] } } });
   if (abertos >= 3) return conflict(res, 'Já tem pedidos por responder neste serviço.');
   const hoje = await prisma.serviceRequest.count({ where: { clientId: req.user.id, createdAt: { gte: new Date(Date.now() - 864e5) } } });

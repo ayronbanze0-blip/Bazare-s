@@ -152,6 +152,7 @@ const update = async (req, res) => {
     if (req.body.category !== undefined) data.category = req.body.category ? sanitize(req.body.category).slice(0, 60) : null;
     if (req.body.privacy !== undefined) data.privacy = req.body.privacy === 'PRIVATE' ? 'PRIVATE' : 'PUBLIC';
     if (req.body.rules !== undefined) data.rules = req.body.rules ? sanitize(req.body.rules).slice(0, 1500) : null;
+    if (req.body.requirePostApproval !== undefined) data.requirePostApproval = communitySvc.parseBool(req.body.requirePostApproval, false);
     if (req.body.joinApproval !== undefined) data.joinApproval = communitySvc.parseBool(req.body.joinApproval, false);
 
     if (req.file) {
@@ -211,6 +212,9 @@ const join = async (req, res) => {
 
     const existing = await communitySvc.getMembership(community.id, req.user.id);
     if (existing) return ok(res, {}, 'Já é membro desta comunidade.');
+    if (await prisma.communityBan.findUnique({ where: { communityId_userId: { communityId: community.id, userId: req.user.id } } })) {
+      return forbidden(res, 'Foi bloqueado nesta comunidade.');
+    }
 
     // Comunidade com aprovação: cria/reabre o pedido e avisa a administração.
     if (community.joinApproval) {
@@ -260,6 +264,29 @@ const leave = async (req, res) => {
     return ok(res, {}, 'Saiu da comunidade.');
   } catch (err) {
     logger.error(`[Groups.leave] ${err.message}`);
+    return serverError(res);
+  }
+};
+
+// ─── DONO: passar a posse a outro membro ───────────────────────────
+const transfer = async (req, res) => {
+  try {
+    const community = await resolveCommunity(req.params.idOrSlug);
+    if (!community) return notFound(res, 'Comunidade não encontrada.');
+    if (community.ownerId !== req.user.id) return forbidden(res, 'Só o dono pode passar a comunidade.');
+    const userId = String(req.body.userId || '');
+    const member = userId !== req.user.id && await communitySvc.getMembership(community.id, userId);
+    if (!member || !(await prisma.user.findFirst({ where: { id: userId, active: true }, select: { id: true } }))) {
+      return badRequest(res, 'Escolha um membro activo da comunidade.');
+    }
+    await prisma.$transaction([
+      prisma.communityMember.update({ where: { id: member.id }, data: { role: 'ADMIN' } }),
+      prisma.community.update({ where: { id: community.id }, data: { ownerId: userId } })
+    ]);
+    notificationService.push(userId, { type: 'SOCIAL', title: 'Agora é dono de uma comunidade', message: community.name, link: `comunidade.html?id=${community.slug || community.id}` }).catch(() => {});
+    return ok(res, {}, 'Comunidade transferida.');
+  } catch (err) {
+    logger.error(`[Groups.transfer] ${err.message}`);
     return serverError(res);
   }
 };
@@ -377,6 +404,7 @@ const listPosts = async (req, res) => {
   try {
     const community = await resolveCommunity(req.params.idOrSlug);
     if (!community) return notFound(res, 'Comunidade não encontrada.');
+    if (!(await podeVer(community, req.user))) return forbidden(res, 'Grupo privado.');
 
     const { page = 1, limit = 20 } = req.query;
     const { take, skip } = paginate(page, limit);
@@ -408,12 +436,16 @@ const getPost = async (req, res) => {
   try {
     const community = await resolveCommunity(req.params.idOrSlug);
     if (!community) return notFound(res, 'Comunidade não encontrada.');
+    if (!(await podeVer(community, req.user))) return forbidden(res, 'Grupo privado.');
 
     const post = await prisma.communityPost.findFirst({
       where: { id: req.params.postId, communityId: community.id },
       include: postInclude
     });
     if (!post) return notFound(res, 'Publicação não encontrada.');
+    if (req.user?.id && post.authorId !== req.user.id && await blockSvc.isBlockedEither(req.user.id, post.authorId)) {
+      return notFound(res, 'Publicação não encontrada.');
+    }
 
     const [withEngagement] = await attachDirectEngagement([post], req.user?.id, 'GROUP_POST');
     return ok(res, { post: withPinFlag(withEngagement) });
@@ -421,6 +453,67 @@ const getPost = async (req, res) => {
     logger.error(`[Groups.getPost] ${err.message}`);
     return serverError(res);
   }
+};
+
+const eStaff = async (c, user) => !!user && (user.role === 'ADMIN' || c.ownerId === user.id || !!(await prisma.communityMember.findFirst({ where: { communityId: c.id, userId: user.id, role: { in: ['ADMIN', 'MODERATOR'] } } })));
+const podeVer = async (c, user) => c.privacy !== 'PRIVATE' || user?.role === 'ADMIN' || (!!user && await communitySvc.isMember(c.id, user.id));
+
+// Publicações pendentes ficam numa tabela à parte: nunca aparecem em feeds nem contagens.
+const listPending = async (req, res) => {
+  try {
+    const c = await resolveCommunity(req.params.idOrSlug);
+    if (!c) return notFound(res, 'Comunidade não encontrada.');
+    if (!(await eStaff(c, req.user))) return forbidden(res, 'Só a equipa do grupo pode ver pendentes.');
+    const rows = await prisma.communityPendingPost.findMany({ where: { communityId: c.id }, orderBy: { createdAt: 'asc' }, take: 50 });
+    const autores = await prisma.user.findMany({ where: { id: { in: rows.map((r) => r.authorId) } }, select: { id: true, name: true } });
+    return ok(res, { posts: rows.map((r) => ({ ...r, author: autores.find((a) => a.id === r.authorId) })) });
+  } catch (err) { logger.error(`[Groups.listPending] ${err.message}`); return serverError(res); }
+};
+
+const reviewPending = async (req, res) => {
+  try {
+    const c = await resolveCommunity(req.params.idOrSlug);
+    if (!c) return notFound(res, 'Comunidade não encontrada.');
+    if (!(await eStaff(c, req.user))) return forbidden(res, 'Só a equipa do grupo pode aprovar.');
+    const p = await prisma.communityPendingPost.findFirst({ where: { id: req.params.pendingId, communityId: c.id } });
+    if (!p) return notFound(res, 'Publicação já tratada.');
+    const aprovar = req.params.accao === 'approve';
+    await prisma.$transaction(async (tx) => {
+      await tx.communityPendingPost.delete({ where: { id: p.id } });
+      if (aprovar) await tx.communityPost.create({ data: { communityId: c.id, authorId: p.authorId, text: p.text, images: { create: p.images.map((i, order) => ({ url: i.url, publicId: i.publicId, order })) } } });
+    });
+    if (!aprovar) await Promise.allSettled(p.images.map((i) => uploadSvc.deleteFromCloud(i.publicId)));
+    return ok(res, {});
+  } catch (err) { logger.error(`[Groups.reviewPending] ${err.message}`); return serverError(res); }
+};
+
+const listProducts = async (req, res) => {
+  try {
+    const c = await resolveCommunity(req.params.idOrSlug);
+    if (!c) return notFound(res, 'Comunidade não encontrada.');
+    if (!(await podeVer(c, req.user))) return forbidden(res, 'Grupo privado.');
+    const links = await prisma.communityProduct.findMany({ where: { communityId: c.id }, orderBy: { createdAt: 'desc' }, take: 60 });
+    const products = await prisma.product.findMany({ where: { id: { in: links.map((l) => l.productId) }, active: true }, include: { images: { take: 1 } } });
+    return ok(res, { products });
+  } catch (err) { logger.error(`[Groups.listProducts] ${err.message}`); return serverError(res); }
+};
+
+const setProduct = async (req, res) => {
+  try {
+    const c = await resolveCommunity(req.params.idOrSlug);
+    if (!c) return notFound(res, 'Comunidade não encontrada.');
+    const key = { communityId: c.id, productId: req.params.productId };
+    if (req.method === 'DELETE') {
+      const staff = await eStaff(c, req.user);
+      await prisma.communityProduct.deleteMany({ where: staff ? key : { ...key, addedById: req.user.id } });
+      return ok(res, {});
+    }
+    if (!(await communitySvc.isMember(c.id, req.user.id))) return forbidden(res, 'Só membros podem partilhar produtos.');
+    const meu = await prisma.product.findFirst({ where: { id: key.productId, sellerId: req.user.id, active: true } });
+    if (!meu) return badRequest(res, 'Só pode partilhar produtos seus e activos.');
+    await prisma.communityProduct.upsert({ where: { communityId_productId: key }, create: { ...key, addedById: req.user.id }, update: {} });
+    return ok(res, {});
+  } catch (err) { logger.error(`[Groups.setProduct] ${err.message}`); return serverError(res); }
 };
 
 // ─── MEMBRO: publicar no grupo (texto e/ou até MAX_IMAGES_PER_POST fotos) ────────────
@@ -441,6 +534,13 @@ const createPost = async (req, res) => {
     if (req.body.backgroundId && !hasImages) {
       const n = parseInt(req.body.backgroundId, 10);
       if (n >= 1 && n <= 8) backgroundId = n;
+    }
+
+    if (community.requirePostApproval && !(await eStaff(community, req.user))) {
+      const up = hasImages ? (await uploadSvc.uploadMany(req.files, 'bazares/communities/posts')).filter((r) => r.ok) : [];
+      if (hasImages && !up.length) return badRequest(res, 'Não foi possível carregar as fotos.');
+      await prisma.communityPendingPost.create({ data: { communityId: community.id, authorId: req.user.id, text, images: up.map((r) => ({ url: r.url, publicId: r.publicId })) } });
+      return created(res, { pending: true }, 'Enviado para aprovação.');
     }
 
     const post = await prisma.communityPost.create({
@@ -616,6 +716,10 @@ const answerRequest = (approve) => async (req, res) => {
     });
     if (!row || row.status !== 'PENDING') return notFound(res, 'Pedido não encontrado ou já respondido.');
 
+    if (approve && await prisma.communityBan.findUnique({ where: { communityId_userId: { communityId: community.id, userId: targetId } } })) {
+      return badRequest(res, 'Esta pessoa está bloqueada. Desbloqueie-a primeiro.');
+    }
+
     if (approve) {
       await prisma.$transaction([
         prisma.communityMember.upsert({
@@ -646,12 +750,66 @@ const answerRequest = (approve) => async (req, res) => {
     return serverError(res);
   }
 };
+// ─── Bloquear: sai da comunidade e não volta a entrar. Só dono/administradores. ──
+const gestor = async (req, res) => {
+  const community = await resolveCommunity(req.params.idOrSlug);
+  if (!community) { notFound(res, 'Comunidade não encontrada.'); return null; }
+  if (!(await communitySvc.isAdmin(community, req.user.id)) && req.user.role !== 'ADMIN') { forbidden(res, 'Só o dono ou administradores podem gerir bloqueios.'); return null; }
+  return community;
+};
+const banMember = async (req, res) => {
+  try {
+    const community = await gestor(req, res);
+    if (!community) return;
+    const userId = req.params.userId;
+    if (userId === community.ownerId || userId === req.user.id) return badRequest(res, 'Não pode bloquear esta pessoa.');
+    const member = await prisma.communityMember.findUnique({ where: { communityId_userId: { communityId: community.id, userId } } });
+    if (member?.role === 'ADMIN' && !canManageAdmins(community, req.user)) return forbidden(res, 'Só o dono pode bloquear administradores.');
+    if (!(await prisma.user.findUnique({ where: { id: userId }, select: { id: true } }))) return notFound(res, 'Utilizador não encontrado.');
+    const key = { communityId: community.id, userId };
+    await prisma.$transaction([
+      prisma.communityBan.upsert({ where: { communityId_userId: key }, create: { ...key, bannedById: req.user.id }, update: {} }),
+      prisma.communityMember.deleteMany({ where: key }),
+      prisma.communityJoinRequest.deleteMany({ where: key })
+    ]);
+    return ok(res, {}, 'Pessoa bloqueada.');
+  } catch (err) {
+    logger.error(`[Groups.ban] ${err.message}`);
+    return serverError(res);
+  }
+};
+const unbanMember = async (req, res) => {
+  try {
+    const community = await gestor(req, res);
+    if (!community) return;
+    await prisma.communityBan.deleteMany({ where: { communityId: community.id, userId: req.params.userId } });
+    return ok(res, {}, 'Pessoa desbloqueada.');
+  } catch (err) {
+    logger.error(`[Groups.unban] ${err.message}`);
+    return serverError(res);
+  }
+};
+const listBans = async (req, res) => {
+  try {
+    const community = await gestor(req, res);
+    if (!community) return;
+    const bans = await prisma.communityBan.findMany({ where: { communityId: community.id }, orderBy: { createdAt: 'desc' }, take: 200 });
+    const users = await prisma.user.findMany({ where: { id: { in: bans.map((b) => b.userId) } }, select: { id: true, name: true } });
+    return ok(res, { bans: bans.map((b) => ({ userId: b.userId, name: users.find((u) => u.id === b.userId)?.name || 'Utilizador', createdAt: b.createdAt })) });
+  } catch (err) {
+    logger.error(`[Groups.bans] ${err.message}`);
+    return serverError(res);
+  }
+};
+
 const approveRequest = answerRequest(true);
 const declineRequest = answerRequest(false);
 
 module.exports = {
+  listPending, reviewPending, listProducts, setProduct,
   list, getOne, create, update, remove,
-  join, leave, listMembers, removeMember, updateMemberRole,
+  join, leave, transfer, listMembers, removeMember, updateMemberRole,
   listRequests, approveRequest, declineRequest,
+  banMember, unbanMember, listBans,
   listPosts, getPost, createPost, updatePost, removePost, pinPost
 };

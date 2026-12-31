@@ -31,8 +31,12 @@ router.post('/', authenticate, async (req, res) => {
     const p = produto || await prisma.service.findFirst({ where: dono });
     if (!p) return notFound(res, 'Não encontrado ou não aprovado.');
     const admin = await wallet.getPlatformAdmin(prisma);
-    const endsAt = new Date(Math.max(Date.now(), p.featuredUntil?.getTime() || 0) + days * 864e5);
+    let endsAt;
     await prisma.$transaction(async (tx) => {
+      // Um de cada vez por conta: duas promoções em simultâneo não gastam a mesma grátis nem se sobrepõem.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'boost:' + req.user.id}))`;
+      const actual = await (produto ? tx.product : tx.service).findUnique({ where: { id: p.id }, select: { featuredUntil: true } });
+      endsAt = new Date(Math.max(Date.now(), actual?.featuredUntil?.getTime() || 0) + days * 864e5);
       const free = days === 1 && (await pro.freeLeft(tx, req.user.id)) > 0;
       const b = await tx.boost.create({ data: { pedidoId: `${req.user.id}:${String(req.body.pedidoId).slice(0, 60)}`, userId: req.user.id, productId: p.id, days, paid: free ? 0 : amount, endsAt } });
       if (!free) {

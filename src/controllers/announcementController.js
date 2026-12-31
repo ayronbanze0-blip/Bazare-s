@@ -1,5 +1,6 @@
 'use strict';
 
+const notifSvc = require('../services/notificationService');
 const { nomePublicacao } = require('../services/identidadeService');
 const { MAX_IMAGES_PER_POST } = require('../config/uploadLimits');
 
@@ -13,6 +14,7 @@ const logger = require('../utils/logger');
 const { makeStage } = require('../utils/resilience');
 const stage = makeStage('Announcements');
 const prisma = require('../config/database');
+const { doBazar } = require('../utils/estilos');
 
 const resolveBazar = (idOrSlug) =>
   prisma.bazar.findFirst({ where: { OR: [{ id: idOrSlug }, { slug: idOrSlug }] } });
@@ -27,9 +29,10 @@ const list = async (req, res) => {
     const { page = 1, limit = 20 } = req.query;
     const { take, skip } = paginate(page, limit);
 
+    const where = await doBazar(prisma, bazar);
     const [announcements, total] = await Promise.all([
       prisma.announcement.findMany({
-        where: { bazarId: bazar.id },
+        where,
         take, skip,
         orderBy: { createdAt: 'desc' },
         include: {
@@ -39,7 +42,7 @@ const list = async (req, res) => {
           poll: true
         }
       }),
-      prisma.announcement.count({ where: { bazarId: bazar.id } })
+      prisma.announcement.count({ where })
     ]);
 
     // Sem isto, myReaction/likeCount/shareCount/commentCount vinham
@@ -63,7 +66,7 @@ const getOne = async (req, res) => {
     const bazar = req.params.idOrSlug === '_autor' ? { id: null } : await resolveBazar(req.params.idOrSlug);
     if (!bazar) return notFound(res, 'Bazar não encontrado.');
     const announcement = await prisma.announcement.findFirst({
-      where: { id: req.params.announcementId, bazarId: bazar.id },
+      where: { id: req.params.announcementId, OR: [{ bazarId: bazar.id }, { bazarId: null, sellerId: req.user.id }] },
       include: { images: { orderBy: { order: 'asc' } }, product: { select: { id: true, name: true, slug: true, price: true } }, poll: { include: { options: true } } }
     });
     if (!announcement) return notFound(res, 'Anúncio não encontrado.');
@@ -118,8 +121,10 @@ const create = async (req, res) => {
       }
     }
 
+    const publisherName = await nomePublicacao(req);
     const announcement = await prisma.announcement.create({
-      data: { bazarId: bazar.id, sellerId: req.user.id, text, productId, backgroundId, publisherName: await nomePublicacao(req) }
+      // Com assinatura pessoal ou de empresa, a publicação não fica presa ao bazar.
+      data: { bazarId: publisherName ? null : bazar.id, sellerId: req.user.id, text, productId, backgroundId, publisherName }
     });
 
     if (pollPayload) {
@@ -159,6 +164,9 @@ const create = async (req, res) => {
     });
     // O anúncio JÁ foi criado: se a sondagem falhar ao formatar, não devolver 500 (o utilizador voltaria a publicar → duplicado).
     if (full.poll) full.poll = await stage('sondagem', () => shapePoll(full.poll, req.user.id), null);
+
+    // Publicação em nome próprio: avisa quem segue a pessoa (sem atrasar a resposta).
+    if (publisherName && publisherName === req.user.name) notifSvc.newPostFromPerson(req.user.id, publisherName, text, `home.html?announcement=${announcement.id}`).catch(() => {});
 
     mentionSvc.syncMentions({
       text,

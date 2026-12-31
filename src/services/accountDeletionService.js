@@ -24,9 +24,16 @@
 
 async function deleteUserData(tx, userId) {
   await tx.service.deleteMany({ where: { sellerId: userId } });
+  // Módulos Soko: nada do que era desta conta pode continuar publicado.
+  await tx.event.updateMany({ where: { organizerId: userId, status: { in: ['PENDENTE', 'APROVADO'] } }, data: { status: 'CANCELADO' } });
+  await tx.learnItem.updateMany({ where: { sellerId: userId }, data: { active: false } });
+  await tx.job.updateMany({ where: { employerId: userId }, data: { status: 'REMOVIDA' } });
+  await tx.jobApplication.deleteMany({ where: { candidateId: userId } });
+  await tx.adCampaign.updateMany({ where: { ownerId: userId, status: { in: ['APROVADA', 'PAUSADA'] } }, data: { status: 'TERMINADA', endsAt: new Date() } });
   await tx.talentProfile.deleteMany({ where: { userId } });
   await tx.verificationDocument.deleteMany({ where: { userId: userId } });
   await tx.businessMember.deleteMany({ where: { OR: [{ ownerId: userId }, { memberId: userId }] } });
+  await tx.communityBan.deleteMany({ where: { userId } });
   await tx.businessProfile.deleteMany({ where: { ownerId: userId } });
   const bazar = await tx.bazar.findUnique({ where: { sellerId: userId } });
   const productIds = bazar
@@ -66,6 +73,7 @@ async function deleteUserData(tx, userId) {
   await tx.commentLike.deleteMany({ where: { userId } }).catch(() => {});
   await tx.comment.deleteMany({ where: { userId } }).catch(() => {});
   await tx.follow.deleteMany({ where: { userId } }).catch(() => {});
+  await tx.userFollow.deleteMany({ where: { OR: [{ followerId: userId }, { followingId: userId }] } });
 
   if (orderIds.length) {
     await tx.review.deleteMany({ where: { orderId: { in: orderIds } } });

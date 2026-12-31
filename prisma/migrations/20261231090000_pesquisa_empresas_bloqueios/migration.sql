@@ -1,0 +1,13 @@
+ALTER TABLE "Service" ADD COLUMN IF NOT EXISTS "category" TEXT, ADD COLUMN IF NOT EXISTS "zone" TEXT;
+ALTER TABLE "BusinessProfile" ADD COLUMN IF NOT EXISTS "logoUrl" TEXT, ADD COLUMN IF NOT EXISTS "coverUrl" TEXT, ADD COLUMN IF NOT EXISTS "publico" BOOLEAN NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS "CommunityBan" (
+  "communityId" TEXT NOT NULL,
+  "userId" TEXT NOT NULL,
+  "bannedById" TEXT NOT NULL,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "CommunityBan_pkey" PRIMARY KEY ("communityId", "userId"),
+  CONSTRAINT "CommunityBan_communityId_fkey" FOREIGN KEY ("communityId") REFERENCES "Community"("id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+CREATE INDEX IF NOT EXISTS "CommunityBan_userId_idx" ON "CommunityBan"("userId");
+ALTER TABLE "CommunityBan" ENABLE ROW LEVEL SECURITY;

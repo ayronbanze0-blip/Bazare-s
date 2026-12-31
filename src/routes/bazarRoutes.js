@@ -4,6 +4,7 @@ const { MAX_IMAGES_PER_POST } = require('../config/uploadLimits');
 
 const { publicTrackLimiter } = require('../middleware/rateLimiter');
 const router = require('express').Router();
+const { ESTILOS, VOZES } = require('../utils/estilos');
 const { body } = require('express-validator');
 const ctrl = require('../controllers/bazarController');
 const experienceCtrl = require('../controllers/experienceController');
@@ -16,8 +17,10 @@ const { upload, uploadMedia } = require('../services/uploadService');
 
 const bazarValidation = [
   body('name').trim().isLength({ min: 3, max: 100 }).withMessage('Nome deve ter entre 3 e 100 caracteres.'),
-  body('description').trim().isLength({ min: 10 }).withMessage('Descrição deve ter no mínimo 10 caracteres.'),
-  body('category').notEmpty().withMessage('Categoria obrigatória.')
+  body('description').optional().trim().isLength({ max: 1000 }).withMessage('Descrição demasiado longa.'),
+  body('category').notEmpty().withMessage('Categoria obrigatória.'),
+  body('estilo').optional({ values: 'falsy' }).isIn(ESTILOS).withMessage('Tipo de actividade inválido.'),
+  body('voz').optional({ values: 'falsy' }).isIn(VOZES).withMessage('Escolha quem fala.')
 ];
 
 // Visitantes sem sessão: mesma listagem servida da memória durante 20 s (ver middleware/publicCache.js).

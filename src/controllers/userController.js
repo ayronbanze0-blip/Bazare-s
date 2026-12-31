@@ -12,6 +12,7 @@ const audit = require('../services/auditService');
 const blockSvc = require('../services/blockService');
 const prisma = require('../config/database');
 const { deleteUserData } = require('../services/accountDeletionService');
+const { impedimentos } = require('../services/accountBlockers');
 
 // ─── GET /api/users/me/stats ──────────────────────────────────────
 // Dashboard stats do utilizador autenticado (comprador ou vendedor).
@@ -294,6 +295,12 @@ const deleteAccount = async (req, res) => {
       if (!(await bcrypt.compare(confirmPw, user.passwordHash))) {
         return badRequest(res, 'Palavra-passe incorrecta.');
       }
+    }
+
+    // Dinheiro e compromissos com outras pessoas resolvem-se antes de sair.
+    const falta = await impedimentos(prisma, userId);
+    if (falta.length) {
+      return res.status(409).json({ success: false, code: 'ACCOUNT_HAS_PENDING', message: `Antes de eliminar a conta: ${falta.map((x) => x.message).join(' ')}`, blockers: falta });
     }
 
     // Lógica de limpeza partilhada com o admin (adminController.deleteUser)

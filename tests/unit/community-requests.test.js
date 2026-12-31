@@ -21,6 +21,7 @@ const prisma = {
     delete: async ({ where }) => { db.member = db.member.filter((m) => m.id !== where.id); },
     groupBy: async () => [{ communityId: db.community[0]?.id, _count: db.member.length }]
   },
+  communityBan: { findUnique: async () => null },
   communityPost: { groupBy: async () => [] },
   communityJoinRequest: {
     upsert: async ({ where, create, update }) => { const k = where.communityId_userId; let r = db.req.find((x) => x.communityId === k.communityId && x.userId === k.userId); if (r) Object.assign(r, update); else { r = { id: 'r' + (++seq), createdAt: new Date(), ...create }; db.req.push(r); } return r; },

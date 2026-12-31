@@ -243,7 +243,6 @@ const bazarFollowers = wrap('bazarFollowers', async (req, res) => {
 const userPosts = wrap('userPosts', async (req, res) => {
   const user = await resolveUser(req);
   if (!user) return notFound(res, 'Utilizador não encontrado.');
-  if (!user.bazar?.active) return ok(res, emptyList('posts', req));
   const { posts, meta } = await runPaged('posts', 'announcement', { sellerId: user.id }, postInclude, req);
   return ok(res, { posts: await attachDirectEngagement(posts, req.user?.id, 'ANNOUNCEMENT'), meta });
 });
@@ -251,7 +250,6 @@ const userPosts = wrap('userPosts', async (req, res) => {
 const userReels = wrap('userReels', async (req, res) => {
   const user = await resolveUser(req);
   if (!user) return notFound(res, 'Utilizador não encontrado.');
-  if (!user.bazar?.active) return ok(res, emptyList('reels', req));
   const { reels, meta } = await runPaged('reels', 'reel', { sellerId: user.id }, reelInclude, req, 12);
   return ok(res, { reels: await attachReelEngagement(reels, req.user?.id), meta });
 });
@@ -270,8 +268,14 @@ const userProducts = wrap('userProducts', async (req, res) => {
 const userFollowers = wrap('userFollowers', async (req, res) => {
   const user = await resolveUser(req);
   if (!user) return notFound(res, 'Utilizador não encontrado.');
-  if (!user.bazar?.active) return ok(res, emptyList('followers', req));
-  return ok(res, await followersOfBazar(req, user.bazar.id));
+  const { page = 1, limit = 20 } = req.query;
+  const { take, skip } = paginate(page, limit);
+  const where = { followingId: user.id, follower: { active: true } };
+  const [rows, total] = await Promise.all([
+    prisma.userFollow.findMany({ where, take, skip, orderBy: { createdAt: 'desc' }, include: { follower: { select: { id: true, name: true, username: true, avatarUrl: true } } } }),
+    prisma.userFollow.count({ where })
+  ]);
+  return ok(res, { followers: rows.map((r) => ({ ...r.follower, followedAt: r.createdAt })), meta: paginateMeta(total, page, limit) });
 });
 
 // Lista de quem alguém segue é privada: só o próprio (ou admin).
@@ -287,7 +291,9 @@ const userFollowing = wrap('userFollowing', async (req, res) => {
     }),
     prisma.follow.count({ where })
   ]);
-  return ok(res, { following: rows.map((r) => ({ ...r.bazar, followedAt: r.createdAt })), meta: paginateMeta(total, page, limit) });
+  // `users`: pessoas seguidas (a lista de lojas continua em `following`).
+  const pessoas = await prisma.userFollow.findMany({ where: { followerId: req.params.id, following: { active: true } }, orderBy: { createdAt: 'desc' }, take: 500, include: { following: { select: { id: true, name: true, username: true, avatarUrl: true } } } });
+  return ok(res, { following: rows.map((r) => ({ ...r.bazar, followedAt: r.createdAt })), users: pessoas.map((r) => r.following), meta: paginateMeta(total, page, limit) });
 });
 
 // GET /api/users/:id/view — perfil completo num só pedido.

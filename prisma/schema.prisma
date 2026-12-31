@@ -101,6 +101,8 @@ model User {
   messagesSent      Message[]
   favorites         Favorite[]
   following         Follow[]
+  followingPeople   UserFollow[] @relation("FollowsMade")
+  followerPeople    UserFollow[] @relation("FollowsReceived")
   comments          Comment[]
   announcements     Announcement[]
   stories           Story[]
@@ -259,6 +261,8 @@ model Bazar {
   slug        String   @unique
   description String   @db.Text
   category    String
+  estilo      String? // tipo de actividade (utils/estilos.js)
+  voz         String? // EU = a pessoa fala em nome próprio; MARCA = o espaço
   phone       String?
   location    String?
   latitude    Float?
@@ -1230,6 +1234,8 @@ enum CommunityRole {
 }
 
 model Community {
+  requirePostApproval Boolean @default(false)
+  bans CommunityBan[]
   id            String   @id @default(uuid())
   name          String
   slug          String   @unique
@@ -2471,6 +2477,9 @@ model CustomerNote {
 }
 
 model BusinessProfile {
+  logoUrl  String?
+  coverUrl String?
+  publico  Boolean @default(false)
   ownerId   String   @id
   nome String
   nomeLegal String?
@@ -2520,6 +2529,8 @@ model TalentProfile {
 
 // Serviço é uma entidade própria: sem stock, carrinho nem encomenda.
 model Service {
+  category    String?
+  zone        String?
   id            String    @id @default(uuid())
   slug          String?   @unique
   sellerId      String
@@ -2537,4 +2548,48 @@ model Service {
 
   @@index([sellerId])
   @@index([active, createdAt])
+}
+
+// Seguir uma pessoa (independente da amizade e de ter bazar).
+model UserFollow {
+  followerId  String
+  follower    User     @relation("FollowsMade", fields: [followerId], references: [id], onDelete: Cascade)
+  followingId String
+  following   User     @relation("FollowsReceived", fields: [followingId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+
+  @@id([followerId, followingId])
+  @@index([followingId])
+}
+
+/// Quem foi bloqueado numa comunidade não volta a entrar.
+model CommunityBan {
+  communityId String
+  community   Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  userId      String
+  bannedById  String
+  createdAt   DateTime  @default(now())
+
+  @@id([communityId, userId])
+  @@index([userId])
+}
+
+model CommunityPendingPost {
+  id          String   @id @default(uuid())
+  communityId String
+  authorId    String
+  text        String   @db.Text
+  images      Json     @default("[]")
+  createdAt   DateTime @default(now())
+
+  @@index([communityId])
+}
+
+model CommunityProduct {
+  communityId String
+  productId   String
+  addedById   String
+  createdAt   DateTime @default(now())
+
+  @@id([communityId, productId])
 }

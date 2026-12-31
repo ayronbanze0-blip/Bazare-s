@@ -4,6 +4,7 @@ const { ok, serverError } = require('../utils/response');
 const { paginate, paginateMeta } = require('../utils/helpers');
 const logger = require('../utils/logger');
 const prisma = require('../config/database');
+const { extras } = require('../services/searchExtras');
 
 // ─── GET /api/search?q=...&type=all|products|bazars&page=1 ────────
 // Pesquisa global unificada. O frontend pode usar ?type=products para
@@ -84,7 +85,10 @@ const search = async (req, res) => {
       : type === 'bazars' ? totalBazars
       : totalProducts + totalBazars;
 
+    const outros = await extras(term, type, take, req.user?.id);
+
     return ok(res, {
+      ...outros,
       products,
       bazars,
       meta: paginateMeta(total, page, limit),

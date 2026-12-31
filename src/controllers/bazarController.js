@@ -14,6 +14,7 @@ const { makeStage } = require('../utils/resilience');
 const stage = makeStage('Bazars');
 
 const prisma = require('../config/database');
+const { ESTILOS, VOZES } = require('../utils/estilos');
 const { attachFavorites } = require('./productController');
 const { attachProductEngagement } = require('../services/feedEngagementService');
 
@@ -34,7 +35,7 @@ const list = async (req, res) => {
         where, take, skip,
         orderBy: [{ seller: { isPremium: 'desc' } }, { createdAt: 'desc' }],
         include: {
-          seller: { select: { id: true, name: true, rating: true, ratingCount: true, verifiedSeller: true, isPremium: true } },
+          seller: { select: { id: true, name: true, rating: true, ratingCount: true, verifiedSeller: true, isPremium: true, avatarUrl: true } },
           _count: { select: { products: { where: { active: true } } } }
         }
       }),
@@ -107,7 +108,7 @@ const create = async (req, res) => {
     const existing = await prisma.bazar.findUnique({ where: { sellerId: req.user.id } });
     if (existing) return conflict(res, 'Já possui um Bazar criado.');
 
-    const { name, description, category, phone, location, latitude, longitude } = req.body;
+    const { name, description, category, phone, location, latitude, longitude, estilo, voz } = req.body;
     const slug = await uniqueSlug(prisma, name, 'bazar');
     const geo = parseLatLng(latitude, longitude);
 
@@ -118,8 +119,10 @@ const create = async (req, res) => {
           sellerId: req.user.id,
           name: sanitize(name),
           slug,
-          description: sanitize(description),
+          description: sanitize(description || ''),
           category,
+          estilo: estilo || null,
+          voz: voz || null,
           phone: phone || null,
           location: location || null,
           latitude: geo?.latitude ?? null,
@@ -149,7 +152,7 @@ const update = async (req, res) => {
     if (!bazar) return notFound(res, 'Bazar não encontrado.');
     if (bazar.sellerId !== req.user.id && req.user.role !== 'ADMIN') return forbidden(res);
 
-    const { name, description, category, phone, location, latitude, longitude, promoTitle, promoSubtitle, promoColor } = req.body;
+    const { name, description, category, phone, location, latitude, longitude, promoTitle, promoSubtitle, promoColor, estilo, voz } = req.body;
     let slug = bazar.slug;
     if (name && name !== bazar.name) slug = await uniqueSlug(prisma, name, 'bazar', bazar.id);
 
@@ -178,7 +181,9 @@ const update = async (req, res) => {
       where: { id: bazar.id },
       data: {
         ...(name && { name: sanitize(name), slug }),
-        ...(description && { description: sanitize(description) }),
+        ...(description !== undefined && { description: sanitize(description) }),
+        ...(ESTILOS.includes(estilo) && { estilo }),
+        ...(VOZES.includes(voz) && { voz }),
         ...(category && { category }),
         ...(phone !== undefined && { phone }),
         ...(location !== undefined && { location }),

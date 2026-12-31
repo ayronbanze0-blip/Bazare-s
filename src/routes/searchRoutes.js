@@ -6,6 +6,7 @@ const { paginate, paginateMeta } = require('../utils/helpers');
 const { aiLimiter } = require('../middleware/rateLimiter');
 const aiSvc = require('../services/aiService');
 const logger = require('../utils/logger');
+const { optionalAuth } = require('../middleware/auth');
 const ctrl = require('../controllers/searchController');
 
 // Singleton partilhado — ver nota em controllers/chatController.js
@@ -16,7 +17,7 @@ const prisma = require('../config/database');
 // Estava construída mas nunca tinha sido ligada a uma rota — o
 // frontend não tinha forma de chegar à pesquisa completa, só ao
 // autocomplete (/suggestions).
-router.get('/', ctrl.search);
+router.get('/', optionalAuth, ctrl.search);
 
 // GET /search/suggestions?q=...
 // Returns up to 5 products + 3 bazars matching the query.

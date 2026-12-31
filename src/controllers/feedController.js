@@ -12,6 +12,7 @@ const notifSvc = require('../services/notificationService');
 const mentionSvc = require('../services/mentionService');
 const friendSvc = require('../services/friendService');
 const blockSvc = require('../services/blockService');
+const { suspensos } = require('../utils/suspensos');
 const { interleaveByType } = require('../utils/feedMix');
 const communitySvc = require('../services/communityService');
 const logger = require('../utils/logger');
@@ -36,7 +37,7 @@ const TARGET_MODEL = { PRODUCT: 'product', ANNOUNCEMENT: 'announcement', REEL: '
 const findTarget = async (targetType, targetId) => {
   const model = TARGET_MODEL[targetType];
   if (!model) return null;
-  const select = targetType === 'GROUP_POST' ? { id: true, communityId: true } : { id: true, bazarId: true };
+  const select = targetType === 'GROUP_POST' ? { id: true, communityId: true } : { id: true, bazarId: true, sellerId: true };
   return prisma[model].findUnique({ where: { id: targetId }, select });
 };
 // Dono (utilizador) do conteúdo — necessário para aplicar bloqueios no backend
@@ -50,7 +51,7 @@ const ownerIdOf = async (targetType, target) => {
   }
   const sellerId = target.bazar?.sellerId;
   if (sellerId) return sellerId;
-  if (!target.bazarId) return null;
+  if (!target.bazarId) return target.sellerId || null;
   const bazar = await prisma.bazar.findUnique({ where: { id: target.bazarId }, select: { sellerId: true } });
   return bazar?.sellerId || null;
 };
@@ -151,8 +152,17 @@ const list = async (req, res) => {
       ? (await stage('seguidos', () => prisma.follow.findMany({ where: { userId }, select: { bazarId: true }, take: 500 }), [])).map((f) => f.bazarId)
       : [];
     const followedSet = new Set(followedIds);
+    const people = userId
+      ? (await stage('pessoas-seguidas', () => prisma.userFollow.findMany({ where: { followerId: userId }, select: { followingId: true }, take: 500 }), [])).map((x) => x.followingId)
+      : [];
+    // Quem segue uma loja cujo dono fala em pessoa também recebe o que ele publica em nome próprio.
+    if (followedIds.length) {
+      const emPessoa = await stage('donos-em-pessoa', () => prisma.bazar.findMany({ where: { id: { in: followedIds }, voz: 'EU' }, select: { sellerId: true } }), []);
+      people.push(...emPessoa.map((x) => x.sellerId));
+    }
+    const peopleSet = new Set(people);
     const onlyFollowing = scope === 'following';
-    if (onlyFollowing && !followedIds.length) return ok(res, { items: [], meta: { hasMore: false, nextCursor: null } });
+    if (onlyFollowing && !followedIds.length && !people.length) return ok(res, { items: [], meta: { hasMore: false, nextCursor: null } });
 
     // Amigos (amizade mútua): separador "Amigos" = publicações dos amigos e as tuas; no "Para ti" só reforça o ranking.
     const friendIds = userId ? await stage('amigos', () => friendSvc.friendIdsOf(userId), []) : [];
@@ -162,9 +172,12 @@ const list = async (req, res) => {
 
     const base = {
       ...visibleOwner, createdAt: { lte: t0 },
-      ...(onlyFollowing && { bazarId: { in: followedIds } }),
       ...(onlyFriends && { sellerId: { in: [...friendIds, userId] } })
     };
+
+    // «Seguindo»: lojas seguidas e publicações pessoais de quem segues (produtos têm sempre loja).
+    const seguidosProdutos = onlyFollowing ? { bazarId: { in: followedIds } } : {};
+    const seguidosSocial = onlyFollowing ? { AND: [{ OR: [{ bazarId: { in: followedIds } }, { bazarId: null, sellerId: { in: people } }] }] } : {};
 
     // Afinidade (0..1) por loja.
     const affRows = userId
@@ -175,9 +188,9 @@ const list = async (req, res) => {
 
     const light = { id: true, createdAt: true, bazarId: true, seller: { select: { id: true, isPremium: true } } };
     const sources = await Promise.allSettled([
-      prisma.product.findMany({ where: { active: true, moderationStatus: 'APPROVED', ...base }, orderBy: { createdAt: 'desc' }, take: POOL.products, select: { ...light, featuredUntil: true } }),
-      prisma.announcement.findMany({ where: { ...base, bazar: undefined, OR: [{ bazarId: null }, { bazar: { is: { active: true } } }] }, orderBy: { createdAt: 'desc' }, take: POOL.posts, select: light }),
-      prisma.reel.findMany({ where: { ...base, bazar: undefined, OR: [{ bazarId: null }, { bazar: { is: { active: true } } }] }, orderBy: { createdAt: 'desc' }, take: POOL.reels, select: light })
+      prisma.product.findMany({ where: { active: true, moderationStatus: 'APPROVED', ...base, ...seguidosProdutos }, orderBy: { createdAt: 'desc' }, take: POOL.products, select: { ...light, featuredUntil: true } }),
+      prisma.announcement.findMany({ where: { ...base, ...seguidosSocial, bazar: undefined, OR: [{ bazarId: null }, { bazar: { is: { active: true } } }] }, orderBy: { createdAt: 'desc' }, take: POOL.posts, select: light }),
+      prisma.reel.findMany({ where: { ...base, ...seguidosSocial, bazar: undefined, OR: [{ bazarId: null }, { bazar: { is: { active: true } } }] }, orderBy: { createdAt: 'desc' }, take: POOL.reels, select: light })
     ]);
     const srcNames = ['produtos', 'posts', 'reels'];
     sources.forEach((r, k) => {
@@ -207,7 +220,7 @@ const list = async (req, res) => {
       let sc = 0.9 * hash01(`${seed}:${userId || 'anon'}:${row.id}`)   // aleatoriedade (muda por sessão e por utilizador)
         + Math.exp(-ageH / FRESH_HALF_H)                               // novidade
         + 0.8 * (affMap.get(row.bazarId) || 0);                        // afinidade
-      if (followedSet.has(row.bazarId)) sc += 0.35;
+      if (followedSet.has(row.bazarId) || (!row.bazarId && peopleSet.has(row.seller?.id))) sc += 0.35;
       if (friendSet.has(row.seller?.id)) sc += 0.3;
       if (c.featured) sc += 0.3;
       if (row.seller?.isPremium) sc += 0.1;
@@ -350,7 +363,8 @@ const reactors = async (req, res) => {
     const { page = 1, limit = 30 } = req.query;
     const { skip, take } = paginate(page, limit);
 
-    const where = { targetType, targetId, ...(value ? { value } : {}) };
+    const hidden = await blockSvc.getHiddenUserIdsSafe(req.user?.id);
+    const where = { targetType, targetId, ...(value ? { value } : {}), ...(hidden.size && { userId: { notIn: [...hidden] } }) };
     const [rows, total, grouped] = await Promise.all([
       prisma.feedReaction.findMany({
         where,
@@ -469,7 +483,12 @@ const mySaved = async (req, res) => {
       byType.GROUP_POST.length ? prisma.communityPost.findMany({ where: { id: { in: byType.GROUP_POST } } }) : []
     ]);
     const byId = {};
-    [...products, ...announcements, ...reels, ...groupPosts].forEach((it) => { byId[it.id] = it; });
+    // Guardados não mostram conteúdo de contas bloqueadas ou suspensas, nem produtos retirados.
+    const todos = [...products.filter((p) => p.active !== false), ...announcements, ...reels, ...groupPosts];
+    const dono = (it) => it.authorId || it.sellerId;
+    const hidden = await blockSvc.getHiddenUserIdsSafe(req.user.id);
+    const fora = await suspensos(prisma, todos.map(dono));
+    todos.filter((it) => !hidden.has(dono(it)) && !fora.has(dono(it))).forEach((it) => { byId[it.id] = it; });
     const items = rows.map((r) => ({ targetType: r.targetType, targetId: r.targetId, savedAt: r.createdAt, item: byId[r.targetId] || null }))
       .filter((it) => it.item);
     return ok(res, { items, meta: paginateMeta(total, page, limit) });
@@ -544,8 +563,10 @@ const createComment = async (req, res) => {
     let parentId = null;
     let parentAuthorId = null;
     if (req.body.parentId) {
-      const parent = await prisma.comment.findUnique({ where: { id: req.body.parentId }, select: { id: true, parentId: true, userId: true, ...targetWhere(targetType, targetId) } });
-      if (!parent) return notFound(res, 'Comentário original não encontrado.');
+      // O comentário a que se responde tem de ser desta mesma publicação.
+      const [chave] = Object.keys(targetWhere(targetType, targetId));
+      const parent = await prisma.comment.findUnique({ where: { id: req.body.parentId }, select: { id: true, parentId: true, userId: true, [chave]: true } });
+      if (!parent || parent[chave] !== targetId) return notFound(res, 'Comentário original não encontrado.');
       parentId = parent.parentId || parent.id; // respostas a respostas viram irmãs, thread de 1 nível
       parentAuthorId = parent.userId;
       // Também não se pode responder a um comentário de alguém com quem há bloqueio.
@@ -572,7 +593,7 @@ const createComment = async (req, res) => {
     if (parentAuthorId && parentAuthorId !== req.user.id) {
       notifSvc.commentReply(parentAuthorId, req.user.name, req.body.text, link, { actorId: req.user.id }).catch(() => {});
     } else if (!parentAuthorId) {
-      const ownerId = targetType === 'GROUP_POST' ? exists.authorId : exists.bazar?.sellerId;
+      const ownerId = targetType === 'GROUP_POST' ? exists.authorId : await ownerIdOf(targetType, exists);
       if (ownerId && ownerId !== req.user.id) {
         notifSvc.commentOnContent(ownerId, req.user.name, req.body.text, link, { actorId: req.user.id }).catch(() => {});
       }
@@ -597,8 +618,9 @@ const createComment = async (req, res) => {
 // ─── POST /api/feed/comments/:commentId/like ─────────────────────
 const likeComment = async (req, res) => {
   try {
-    const comment = await prisma.comment.findUnique({ where: { id: req.params.commentId }, select: { id: true } });
+    const comment = await prisma.comment.findUnique({ where: { id: req.params.commentId }, select: { id: true, userId: true } });
     if (!comment) return notFound(res, 'Comentário não encontrado.');
+    if (comment.userId !== req.user.id && await blockSvc.isBlockedEither(req.user.id, comment.userId)) return forbidden(res, BLOCKED_MSG);
     const result = await commentService.toggleLike(req.params.commentId, req.user.id);
     return ok(res, result);
   } catch (err) {
@@ -710,7 +732,7 @@ const hashtag = async (req, res) => {
     const esc = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     // # + tag, terminada em fim de texto ou caracter que não seja letra/dígito/_ (evita #moda apanhar #modaTop).
     const re = new RegExp(`(^|[^\\p{L}\\p{N}_])#${esc}(?![\\p{L}\\p{N}_])`, 'iu');
-    const where = { text: { contains: `#${tag}`, mode: 'insensitive' }, seller: { active: true }, bazar: { active: true } };
+    const where = { text: { contains: `#${tag}`, mode: 'insensitive' }, seller: { active: true }, OR: [{ bazarId: null }, { bazar: { is: { active: true } } }] };
     const bazarSel = { select: { id: true, name: true, slug: true, logoUrl: true } };
     const sellerSel = { select: { id: true, name: true, avatarUrl: true, isPremium: true } };
     const CAP = 300; // candidatos por tipo (a contagem é exacta até este tecto)

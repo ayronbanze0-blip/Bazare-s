@@ -19,8 +19,10 @@ function scheduleCommerceJobs() {
   const promotions = () => require('../services/couponService').expirePromotions();
   const views = () => require('../services/viewService').maintenance();
 
+  const reminders = () => require('../services/lembretesService').lembrarFins(require('../config/database'), require('../services/notificationService'));
+
   const runInstallments = noOverlap(safe('installments', installments));
-  const runHourly = noOverlap(async () => { await safe('promotions', promotions)(); await safe('views', views)(); });
+  const runHourly = noOverlap(async () => { await safe('promotions', promotions)(); await safe('views', views)(); await safe('reminders', reminders)(); });
 
   const timers = [
     setTimeout(runInstallments, 45 * 1000),

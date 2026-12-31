@@ -104,4 +104,8 @@ async function responder(pergunta) {
   return r.ok ? r.text.trim() : 'A IA não respondeu. Posso mostrar: rotas não chamadas, erros, rotas lentas ou um teste de carga.';
 }
 
-module.exports = { medir, responder };
+// Últimos erros vistos nos telemóveis (só em memória).
+const errosApp = [];
+const erroApp = (e) => { errosApp.push({ mensagem: String(e.message || '').slice(0, 300), pagina: String(e.page || e.url || '').slice(0, 200), em: new Date() }); if (errosApp.length > 100) errosApp.shift(); };
+
+module.exports = { medir, responder, erroApp };

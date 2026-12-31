@@ -3,6 +3,7 @@
 const { ok, notFound, badRequest, forbidden, serverError } = require('../utils/response');
 const prisma = require('../config/database');
 const logger = require('../utils/logger');
+const blockSvc = require('../services/blockService');
 const { shapePoll } = require('../services/pollService');
 const affinitySvc = require('../services/affinityService');
 
@@ -28,11 +29,16 @@ const vote = async (req, res) => {
   try {
     const poll = await prisma.poll.findUnique({
       where: { id: req.params.pollId },
-      include: { announcement: { select: { bazarId: true } } }
+      include: { announcement: { select: { bazarId: true, sellerId: true } } }
     });
     if (!poll) return notFound(res, 'Sondagem não encontrada.');
     if (poll.expiresAt && poll.expiresAt < new Date()) {
       return badRequest(res, 'Esta sondagem já terminou.');
+    }
+
+    const autor = poll.announcement?.sellerId;
+    if (autor && autor !== req.user.id && await blockSvc.isBlockedEither(req.user.id, autor)) {
+      return forbidden(res, 'Não é possível votar nesta sondagem.');
     }
 
     const { optionId } = req.body;
@@ -49,13 +55,14 @@ const vote = async (req, res) => {
       // retira o voto (dá para "desvotar", como reagir/desreagir).
       await prisma.pollVote.delete({ where: { id: existing.id } });
     } else {
-      if (!poll.allowMultiple) {
-        // Escolha única — remove qualquer voto anterior noutra opção
-        // desta mesma sondagem antes de gravar o novo.
-        await prisma.pollVote.deleteMany({ where: { pollId: poll.id, userId: req.user.id } });
+      // Escolha única: apagar o voto anterior e gravar o novo numa só transacção.
+      const gravar = prisma.pollVote.create({ data: { pollId: poll.id, optionId, userId: req.user.id } });
+      try {
+        await prisma.$transaction(poll.allowMultiple ? [gravar] : [prisma.pollVote.deleteMany({ where: { pollId: poll.id, userId: req.user.id } }), gravar]);
+      } catch (e) {
+        if (e.code !== 'P2002') throw e; // duplo toque: o voto já ficou
       }
-      await prisma.pollVote.create({ data: { pollId: poll.id, optionId, userId: req.user.id } });
-      affinitySvc.bump(req.user.id, poll.announcement.bazarId, 'REACT').catch(() => {});
+      affinitySvc.bump(req.user.id, poll.announcement?.bazarId, 'REACT').catch(() => {});
     }
 
     return ok(res, { poll: await shapePoll(poll, req.user.id) });

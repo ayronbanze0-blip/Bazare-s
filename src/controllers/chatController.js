@@ -8,6 +8,7 @@ const aiSvc = require('../services/aiService');
 const uploadSvc = require('../services/uploadService');
 const premiumService = require('../services/premiumService');
 const blockSvc = require('../services/blockService');
+const { estaSuspenso } = require('../utils/suspensos');
 const { checkAiLimit } = require('../utils/aiRateLimit');
 const logger = require('../utils/logger');
 
@@ -246,6 +247,7 @@ const sendMessage = async (req, res) => {
     if (await blockSvc.isBlockedEither(req.user.id, otherPartyId)) {
       return forbidden(res, 'Não é possível enviar mensagens nesta conversa.');
     }
+    if (await estaSuspenso(prisma, otherPartyId)) return forbidden(res, 'Esta conta está suspensa e não recebe mensagens.');
 
     // ─── Upload da imagem (se houver) ───────────────────────────
     let imageUrl = null, imagePublicId = null;

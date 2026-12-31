@@ -19,6 +19,7 @@ const { schedulePremiumDowngrade } = require('./jobs/downgradeExpiredPremium');
 const { scheduleVideoJobRecovery } = require('./jobs/recoverStuckVideoJobs');
 const { scheduleCommerceJobs } = require('./jobs/commerceJobs');
 const { scheduleOrderJobs } = require('./jobs/orderJobs');
+const { scheduleVerificationJob } = require('./jobs/verificacaoJob');
 const { scheduleTempSweeper } = require('./jobs/tempSweeper');
 
 const PORT = Number(process.env.PORT) || 3001;
@@ -103,6 +104,7 @@ scheduleVideoJobRecovery(prisma);
 scheduleCommerceJobs(); // parcelas (avisos/débito automático/multas), promoções terminadas, limpeza de visualizações
 scheduleTempSweeper(); // apaga uploads/ficheiros temporários esquecidos (>2 h)
 scheduleOrderJobs(); // cancela PENDENTE sem resposta (48h) e confirma EM_ENTREGA parada (3 dias)
+scheduleVerificationJob(); // selo de conta verificada, 10 min depois de pago
 
 // ─── Database connection check ────────────────────────────────────
 const startServer = async () => {

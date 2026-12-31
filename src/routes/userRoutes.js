@@ -16,6 +16,10 @@ router.put('/me/password', authenticate, accountSecurityLimiter, ctrl.changePass
 router.put('/me/onboarding', authenticate, ctrl.onboarding);
 router.delete('/me', authenticate, accountSecurityLimiter, ctrl.deleteAccount);
 router.post('/:id/thumb', authenticate, socialWriteLimiter, ctrl.sendThumb);
+const seguirPessoa = require('../controllers/userFollowController');
+router.get('/:id/follow', optionalAuth, seguirPessoa.status);
+router.post('/:id/follow', authenticate, socialWriteLimiter, seguirPessoa.follow);
+router.delete('/:id/follow', authenticate, socialWriteLimiter, seguirPessoa.unfollow);
 router.post('/:id/block', authenticate, socialWriteLimiter, blockCtrl.block);
 router.delete('/:id/block', authenticate, blockCtrl.unblock);
 

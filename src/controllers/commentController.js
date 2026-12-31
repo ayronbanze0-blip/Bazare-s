@@ -98,7 +98,8 @@ const listReplies = async (req, res) => {
 // ─── POST /api/products/:id/comments/:commentId/like ─────────────
 const like = async (req, res) => {
   try {
-    const comment = await prisma.comment.findUnique({ where: { id: req.params.commentId }, select: { id: true } });
+    const comment = await prisma.comment.findUnique({ where: { id: req.params.commentId }, select: { id: true, userId: true } });
+    if (comment && comment.userId !== req.user.id && await blockSvc.isBlockedEither(req.user.id, comment.userId)) return forbidden(res, 'Não é possível interagir com este conteúdo.');
     if (!comment) return notFound(res, 'Comentário não encontrado.');
     const result = await commentService.toggleLike(req.params.commentId, req.user.id);
     return ok(res, result);
@@ -119,7 +120,7 @@ const remove = async (req, res) => {
     if (!comment) return notFound(res, 'Comentário não encontrado.');
 
     const canDelete = comment.userId === req.user.id ||
-      comment.product.sellerId === req.user.id ||
+      comment.product?.sellerId === req.user.id ||
       req.user.role === 'ADMIN';
     if (!canDelete) return forbidden(res);
 

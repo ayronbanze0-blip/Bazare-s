@@ -1,6 +1,8 @@
 'use strict';
 
 const router = require('express').Router();
+const notif = require('../services/notificationService');
+const { semSuspensos, estaSuspenso } = require('../utils/suspensos');
 const crypto = require('crypto');
 const prisma = require('../config/database');
 const wallet = require('../services/walletService');
@@ -32,6 +34,8 @@ const run = (fn) => (req, res) => fn(req, res).catch((e) => {
   return serverError(res);
 });
 const erro = (m) => Object.assign(new Error(m), { user: true });
+// A notificação nunca faz falhar a operação.
+const avisar = (userId, title, message) => Promise.resolve(notif.push(userId, { type: 'ORDER', title, message, link: '/eventos' })).catch((e) => logger.warn(`[Events.notif] ${e.message}`));
 
 router.get('/', authenticate, run(async (req, res) => {
   const admin = req.user.role === 'ADMIN';
@@ -40,7 +44,7 @@ router.get('/', authenticate, run(async (req, res) => {
     prisma.event.findMany({ where: { organizerId: req.user.id }, orderBy: { createdAt: 'desc' } }),
     prisma.ticket.findMany({ where: { buyerId: req.user.id, refunded: false }, include: { event: { select: { title: true, startsAt: true, place: true } } }, orderBy: { createdAt: 'desc' } })
   ]);
-  ok(res, { events, mine, tickets, feePct: FEE_PCT });
+  ok(res, { events: admin ? events : await semSuspensos(prisma, events, 'organizerId'), mine, tickets, feePct: FEE_PCT });
 }));
 
 router.post('/', authenticate, run(async (req, res) => {
@@ -66,6 +70,7 @@ router.post('/:id/buy', authenticate, walletMoneyLimiter, run(async (req, res) =
   if (!name || !req.body.pedidoId) return badRequest(res, 'Indica o nome no bilhete.');
   const e = await prisma.event.findUnique({ where: { id: req.params.id } });
   if (!e) return notFound(res);
+  if (await estaSuspenso(prisma, e.organizerId)) return badRequest(res, 'Evento indisponível.');
   const tipo = e.ticketTypes ? e.ticketTypes.find((t) => t.name === req.body.type) : null;
   if (e.ticketTypes && !tipo) return badRequest(res, 'Escolhe o tipo de bilhete.');
   const price = tipo ? tipo.price : e.price;
@@ -83,6 +88,7 @@ router.post('/:id/buy', authenticate, walletMoneyLimiter, run(async (req, res) =
       await wallet.credit(tx, { ...ref, userId: admin.id, type: 'EVENTO_RETIDO', description: `Retido até ao evento: ${e.title}` });
     }
   });
+  avisar(e.organizerId, 'Bilhete vendido', `${name}: ${titulo}`);
   created(res, {});
 }));
 
@@ -133,6 +139,7 @@ router.post('/:id/tickets/:ticketId/refund', authenticate, run(async (req, res) 
   if (!e) return notFound(res);
   if (e.organizerId !== req.user.id && req.user.role !== 'ADMIN') return forbidden(res);
   const admin = await wallet.getPlatformAdmin(prisma);
+  let comprador = null;
   await prisma.$transaction(async (tx) => {
     // Primeiro o evento: bloqueia a linha e impede repasse ou cancelamento ao mesmo tempo.
     const c = await tx.event.updateMany({ where: { id: e.id, status: 'APROVADO' }, data: { sold: { decrement: 1 } } });
@@ -141,6 +148,7 @@ router.post('/:id/tickets/:ticketId/refund', authenticate, run(async (req, res) 
     const r = await tx.ticket.updateMany({ where: { ...where, refunded: false, usedAt: null }, data: { refunded: true } });
     if (!r.count) throw erro('Bilhete já usado, já reembolsado ou inexistente.');
     const t = await tx.ticket.findFirst({ where });
+    comprador = t.buyerId;
     if (t.price > 0) {
       const ref = { amount: t.price, referenceType: 'TICKET', referenceId: t.id };
       await wallet.debit(tx, { ...ref, userId: admin.id, type: 'EVENTO_REPASSE', description: `Reembolso: ${e.title}` });
@@ -148,6 +156,7 @@ router.post('/:id/tickets/:ticketId/refund', authenticate, run(async (req, res) 
     }
   });
   audit.record(req, 'EVENT_TICKET_REFUND', { entity: 'Ticket', entityId: req.params.ticketId });
+  if (comprador) avisar(comprador, 'Bilhete reembolsado', e.title);
   ok(res);
 }));
 
@@ -157,11 +166,13 @@ router.post('/:id/cancel', authenticate, run(async (req, res) => {
   if (!e) return notFound(res);
   if (e.organizerId !== req.user.id && req.user.role !== 'ADMIN') return forbidden(res);
   const admin = await wallet.getPlatformAdmin(prisma);
+  const avisados = new Set();
   await prisma.$transaction(async (tx) => {
     const c = await tx.event.updateMany({ where: { id: e.id, status: { in: ['PENDENTE', 'APROVADO'] } }, data: { status: 'CANCELADO' } });
     if (!c.count) throw erro('Este evento já não pode ser cancelado.');
     for (const t of await tx.ticket.findMany({ where: { eventId: e.id, refunded: false } })) {
       await tx.ticket.update({ where: { id: t.id }, data: { refunded: true } });
+      avisados.add(t.buyerId);
       if (t.price > 0) {
         const ref = { amount: t.price, referenceType: 'TICKET', referenceId: t.id };
         await wallet.debit(tx, { ...ref, userId: admin.id, type: 'EVENTO_REPASSE', description: `Reembolso: ${e.title}` });
@@ -170,6 +181,7 @@ router.post('/:id/cancel', authenticate, run(async (req, res) => {
     }
   }, { timeout: 60000 });
   audit.record(req, 'EVENT_CANCEL', { entity: 'Event', entityId: e.id });
+  for (const id of avisados) avisar(id, 'Evento cancelado', `${e.title}. O valor do bilhete voltou à sua carteira.`);
   ok(res);
 }));
 

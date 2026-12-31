@@ -208,6 +208,23 @@ const accountVerified = (userId) =>
  * cada notificação individual também não deve travar as outras se
  * uma falhar (ex.: token push inválido de um utilizador).
  */
+// Seguir pessoas: aviso ao seguido (no máximo um por par a cada 10 min) e aos seguidores quando ela publica.
+const newPersonFollower = (userId, followerName, followerId) => {
+  if (!shouldCount('notif-follow-pessoa', followerId, userId, 10 * 60 * 1000)) return;
+  return push(userId, { type: 'SOCIAL', title: 'Novo seguidor', message: `${followerName} começou a seguir-te.`, link: `pessoa.html?id=${followerId}`, actorId: followerId });
+};
+const newPostFromPerson = async (userId, name, text, link) => {
+  if (!prismaClient) return;
+  try {
+    const rows = await prismaClient.userFollow.findMany({ where: { followingId: userId }, select: { followerId: true }, take: 2000 });
+    if (!rows.length) return;
+    await warmPrefs(rows.map((r) => r.followerId));
+    await Promise.all(rows.map((r) => push(r.followerId, { type: 'INFO', category: 'social', title: `${name} publicou algo novo`, message: String(text || '').slice(0, 120) || 'Veja a publicação.', link, actorId: userId }).catch(() => {})));
+  } catch (err) {
+    logger.error(`[Notif] newPostFromPerson falhou: ${err.message}`);
+  }
+};
+
 const newProductFromFollowed = async (bazarId, sellerName, productName, productId = null, sellerId = null) => {
   if (!prismaClient) return;
   try {
@@ -352,6 +369,6 @@ const mentioned = (userId, authorName, link, authorId = null) =>
 module.exports = {
   init, push, decorate, warmPrefs, invalidatePrefs, shouldEmail, orderReceived, orderStatusChanged,
   newMessage, feeAlert, accountSuspended, accountVerified, broadcastToRole,
-  newProductFromFollowed, backInStock, newFollower, friendRequest, friendAccepted, commentOnContent, commentReply, commentLiked,
+  newProductFromFollowed, newPersonFollower, newPostFromPerson, backInStock, newFollower, friendRequest, friendAccepted, commentOnContent, commentReply, commentLiked,
   mentioned
 };

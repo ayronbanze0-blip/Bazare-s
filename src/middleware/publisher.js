@@ -3,8 +3,13 @@
 function assinar(v) {
   if (Array.isArray(v)) return v.forEach(assinar);
   if (!v || Object.getPrototypeOf(v) !== Object.prototype) return;
-  if (v.publisherName && v.bazarId === null) v.bazar = { id: null, name: v.publisherName, slug: `autor-${v.sellerId}`, logoUrl: null };
-  else if (v.publisherName && v.bazar) v.bazar = { ...v.bazar, name: v.publisherName, logoUrl: null };
+  const produto = v.price !== undefined;
+  if (v.publisherName && (v.bazarId === null || (!produto && (v.bazarId || v.bazar)))) {
+    // Publicação assinada: sai sem loja, mesmo as antigas que ficaram gravadas com bazarId.
+    const foto = v.seller && v.seller.name === v.publisherName ? v.seller.avatarUrl || null : null;
+    v.bazarId = null;
+    v.bazar = { id: null, name: v.publisherName, slug: `autor-${v.sellerId || v.seller?.id}`, logoUrl: foto };
+  } else if (v.publisherName && v.bazar) v.bazar = { ...v.bazar, name: v.publisherName, logoUrl: null };
   Object.values(v).forEach(assinar);
 }
 module.exports = (req, res, next) => {

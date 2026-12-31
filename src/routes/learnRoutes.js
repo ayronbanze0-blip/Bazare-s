@@ -1,6 +1,9 @@
 'use strict';
 
 const router = require('express').Router();
+const notif = require('../services/notificationService');
+const { semSuspensos, estaSuspenso } = require('../utils/suspensos');
+const audit = require('../services/auditService');
 const prisma = require('../config/database');
 const wallet = require('../services/walletService');
 const { authenticate } = require('../middleware/auth');
@@ -28,7 +31,7 @@ router.get('/', authenticate, run(async (req, res) => {
     prisma.learnItem.findMany({ where: { sellerId: req.user.id }, include: { purchases: { select: { price: true, fee: true } } }, orderBy: { createdAt: 'desc' } }),
     prisma.learnPurchase.findMany({ where: { buyerId: req.user.id }, include: { item: { select: { title: true, content: true, startsAt: true } } }, orderBy: { createdAt: 'desc' } })
   ]);
-  ok(res, { items, mine, bought, feePct: FEE_PCT });
+  ok(res, { items: await semSuspensos(prisma, items, 'sellerId'), mine, bought, feePct: FEE_PCT });
 }));
 
 router.post('/', authenticate, run(async (req, res) => {
@@ -47,6 +50,7 @@ router.post('/:id/buy', authenticate, walletMoneyLimiter, run(async (req, res) =
   const i = await prisma.learnItem.findUnique({ where: { id: req.params.id } });
   if (!i) return notFound(res);
   if (i.sellerId === req.user.id) return badRequest(res, 'Não podes comprar o teu próprio item.');
+  if (await estaSuspenso(prisma, i.sellerId)) return badRequest(res, 'Esgotado ou indisponível.');
   const admin = await wallet.getPlatformAdmin(prisma);
   const fee = Math.round(i.price * FEE_PCT) / 100;
   const net = Math.round((i.price - fee) * 100) / 100;
@@ -60,7 +64,42 @@ router.post('/:id/buy', authenticate, walletMoneyLimiter, run(async (req, res) =
     if (net > 0) await wallet.credit(tx, { ...ref, amount: net, userId: i.sellerId, type: 'RECEBIMENTO_VENDA', description: `Venda Soko Learn: ${i.title}` });
     if (fee > 0) await wallet.credit(tx, { ...ref, amount: fee, userId: admin.id, type: 'CREDITO_COMISSAO', description: `Comissão Soko Learn: ${i.title}` });
   });
+  Promise.resolve(notif.push(i.sellerId, { type: 'ORDER', title: 'Nova inscrição no Soko Learn', message: i.title, link: '/aprender' })).catch((e) => logger.warn(`[Learn.notif] ${e.message}`));
   created(res, {});
+}));
+
+// Inscritos de um item: só o criador e o admin. O contacto não sai.
+router.get('/:id/buyers', authenticate, run(async (req, res) => {
+  const i = await prisma.learnItem.findUnique({ where: { id: req.params.id } });
+  if (!i) return notFound(res);
+  if (i.sellerId !== req.user.id && req.user.role !== 'ADMIN') return forbidden(res);
+  const l = await prisma.learnPurchase.findMany({ where: { itemId: i.id }, orderBy: { createdAt: 'desc' } });
+  const pessoas = await prisma.user.findMany({ where: { id: { in: l.map((p) => p.buyerId) } }, select: { id: true, name: true } });
+  ok(res, { buyers: l.map((p) => ({ id: p.id, name: pessoas.find((u) => u.id === p.buyerId)?.name || '', price: p.price, createdAt: p.createdAt })) });
+}));
+
+// Reembolso pelo criador (ou admin): o comprador recebe tudo de volta e perde o acesso.
+// A compra é apagada para poder voltar a inscrever-se; os movimentos ficam na carteira.
+router.post('/purchases/:id/refund', authenticate, walletMoneyLimiter, run(async (req, res) => {
+  const p = await prisma.learnPurchase.findUnique({ where: { id: req.params.id }, include: { item: true } });
+  if (!p) return notFound(res);
+  if (p.item.sellerId !== req.user.id && req.user.role !== 'ADMIN') return forbidden(res);
+  const admin = await wallet.getPlatformAdmin(prisma);
+  const net = Math.round((p.price - p.fee) * 100) / 100;
+  await prisma.$transaction(async (tx) => {
+    // Apagar primeiro: dois toques não reembolsam duas vezes.
+    const r = await tx.learnPurchase.deleteMany({ where: { id: p.id } });
+    if (!r.count) throw Object.assign(new Error('Esta compra já foi reembolsada.'), { user: true });
+    await tx.learnItem.update({ where: { id: p.itemId }, data: { sold: { decrement: 1 } } });
+    if (p.price <= 0) return;
+    const ref = { referenceType: 'LEARN', referenceId: p.id };
+    if (net > 0) await wallet.debit(tx, { ...ref, amount: net, userId: p.item.sellerId, type: 'PAGAMENTO_COMPRA', description: `Reembolso Soko Learn: ${p.item.title}` });
+    if (p.fee > 0) await wallet.debit(tx, { ...ref, amount: p.fee, userId: admin.id, type: 'DEBITO_COMISSAO', description: `Comissão devolvida: ${p.item.title}` });
+    await wallet.credit(tx, { ...ref, amount: p.price, userId: p.buyerId, type: 'REEMBOLSO_COMPRA', description: `Reembolso Soko Learn: ${p.item.title}` });
+  });
+  audit.record(req, 'LEARN_REFUND', { entity: 'LearnPurchase', entityId: p.id });
+  Promise.resolve(notif.push(p.buyerId, { type: 'ORDER', title: 'Reembolso no Soko Learn', message: p.item.title, link: '/carteira' })).catch(() => {});
+  ok(res);
 }));
 
 // Progresso de quem comprou (0 a 100). Aos 100 fica concluído.
