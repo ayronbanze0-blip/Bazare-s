@@ -1,9 +1,0 @@
-ALTER TYPE "WalletTxType" ADD VALUE IF NOT EXISTS 'EVENTO_RETIDO';
-ALTER TYPE "WalletTxType" ADD VALUE IF NOT EXISTS 'EVENTO_REPASSE';
-CREATE TABLE "Event" ("id" TEXT PRIMARY KEY, "organizerId" TEXT NOT NULL, "title" TEXT NOT NULL, "description" TEXT NOT NULL, "place" TEXT NOT NULL, "startsAt" TIMESTAMP(3) NOT NULL, "price" DOUBLE PRECISION NOT NULL, "capacity" INTEGER NOT NULL, "sold" INTEGER NOT NULL DEFAULT 0, "status" TEXT NOT NULL DEFAULT 'PENDENTE', "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);
-CREATE INDEX "Event_status_startsAt_idx" ON "Event"("status","startsAt");
-CREATE TABLE "Ticket" ("id" TEXT PRIMARY KEY, "pedidoId" TEXT NOT NULL, "eventId" TEXT NOT NULL REFERENCES "Event"("id") ON DELETE RESTRICT ON UPDATE CASCADE, "buyerId" TEXT NOT NULL, "name" TEXT NOT NULL, "code" TEXT NOT NULL, "price" DOUBLE PRECISION NOT NULL, "fee" DOUBLE PRECISION NOT NULL, "usedAt" TIMESTAMP(3), "refunded" BOOLEAN NOT NULL DEFAULT false, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);
-CREATE UNIQUE INDEX "Ticket_pedidoId_key" ON "Ticket"("pedidoId");
-CREATE UNIQUE INDEX "Ticket_code_key" ON "Ticket"("code");
-CREATE INDEX "Ticket_buyerId_idx" ON "Ticket"("buyerId");
-CREATE INDEX "Ticket_eventId_idx" ON "Ticket"("eventId");

@@ -1,3 +1,0 @@
-ALTER TABLE "Product" ADD COLUMN IF NOT EXISTS "publisherName" TEXT;
-ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "publisherName" TEXT;
-ALTER TABLE "LearnItem" ADD COLUMN IF NOT EXISTS "publisherName" TEXT;
