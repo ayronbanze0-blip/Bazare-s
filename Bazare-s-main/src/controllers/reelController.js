@@ -1,5 +1,7 @@
 'use strict';
 
+const notifSvc = require('../services/notificationService');
+const blockSvc = require('../services/blockService');
 const { nomePublicacao } = require('../services/identidadeService');
 const { MAX_IMAGES_PER_POST } = require('../config/uploadLimits');
 
@@ -13,6 +15,7 @@ const logger = require('../utils/logger');
 const { makeStage } = require('../utils/resilience');
 const stage = makeStage('Reels');
 const prisma = require('../config/database');
+const { doBazar } = require('../utils/estilos');
 
 const resolveBazar = (idOrSlug) =>
   prisma.bazar.findFirst({ where: { OR: [{ id: idOrSlug }, { slug: idOrSlug }] } });
@@ -29,14 +32,15 @@ const list = async (req, res) => {
     const { page = 1, limit = 20 } = req.query;
     const { take, skip } = paginate(page, limit);
 
+    const where = await doBazar(prisma, bazar);
     const [reels, total] = await Promise.all([
       prisma.reel.findMany({
-        where: { bazarId: bazar.id },
+        where,
         take, skip,
         orderBy: { createdAt: 'desc' },
         include: { images: { orderBy: { order: 'asc' } }, product: { select: { id: true, name: true, slug: true, price: true } } }
       }),
-      prisma.reel.count({ where: { bazarId: bazar.id } })
+      prisma.reel.count({ where })
     ]);
 
     return ok(res, { reels: await attachReelEngagement(reels, req.user?.id), meta: paginateMeta(total, page, limit) });
@@ -56,7 +60,8 @@ const listGlobal = async (req, res) => {
     // Esconde reels de bazares suspensos do feed global — antes só o
     // feed por bazar específico existia; este feed cruza todos os
     // bazares e não filtrava nada.
-    const where = { AND: [{ OR: [{ bazarId: null }, { bazar: { is: { active: true } } }] }] };
+    const hidden = await blockSvc.getHiddenUserIdsSafe(req.user?.id);
+    const where = { AND: [{ OR: [{ bazarId: null }, { bazar: { is: { active: true } } }] }], seller: { active: true }, ...(hidden.size && { sellerId: { notIn: [...hidden] } }) };
 
     const [reels, total] = await Promise.all([
       prisma.reel.findMany({
@@ -195,6 +200,8 @@ const create = async (req, res) => {
       where: { id: reel.id },
       include: { images: { orderBy: { order: 'asc' } }, product: { select: { id: true, name: true, slug: true, price: true } } }
     });
+
+    if (publisherName && publisherName === req.user.name) notifSvc.newPostFromPerson(req.user.id, publisherName, text, `reels.html?reel=${reel.id}`).catch(() => {});
 
     return created(res, { reel: full, imageUploadErrors: req._reelImageUploadErrors }, 'Reel publicado!');
   } catch (err) {

@@ -1,0 +1,11 @@
+ALTER TYPE "WalletTxType" ADD VALUE IF NOT EXISTS 'DEBITO_PROMOCAO';
+ALTER TYPE "WalletTxType" ADD VALUE IF NOT EXISTS 'CREDITO_PROMOCAO';
+CREATE TABLE "Job" ("id" TEXT PRIMARY KEY, "pedidoId" TEXT NOT NULL, "employerId" TEXT NOT NULL, "company" TEXT NOT NULL, "title" TEXT NOT NULL, "description" TEXT NOT NULL, "zone" TEXT NOT NULL, "contract" TEXT NOT NULL, "status" TEXT NOT NULL DEFAULT 'ACTIVA', "expiresAt" TIMESTAMP(3) NOT NULL, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE UNIQUE INDEX "Job_pedidoId_key" ON "Job"("pedidoId");
+CREATE INDEX "Job_status_expiresAt_idx" ON "Job"("status","expiresAt");
+CREATE INDEX "Job_employerId_idx" ON "Job"("employerId");
+CREATE TABLE "JobApplication" ("id" TEXT PRIMARY KEY, "jobId" TEXT NOT NULL REFERENCES "Job"("id") ON DELETE CASCADE ON UPDATE CASCADE, "candidateId" TEXT NOT NULL, "name" TEXT NOT NULL, "phone" TEXT NOT NULL, "message" TEXT NOT NULL, "cvUrl" TEXT, "status" TEXT NOT NULL DEFAULT 'ENVIADA', "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE UNIQUE INDEX "JobApplication_jobId_candidateId_key" ON "JobApplication"("jobId","candidateId");
+CREATE TABLE "Boost" ("id" TEXT PRIMARY KEY, "pedidoId" TEXT NOT NULL, "userId" TEXT NOT NULL, "productId" TEXT NOT NULL, "days" INTEGER NOT NULL, "paid" DOUBLE PRECISION NOT NULL, "endsAt" TIMESTAMP(3) NOT NULL, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE UNIQUE INDEX "Boost_pedidoId_key" ON "Boost"("pedidoId");
+CREATE INDEX "Boost_productId_endsAt_idx" ON "Boost"("productId","endsAt");

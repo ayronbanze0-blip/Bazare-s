@@ -32,13 +32,14 @@ const list = async (req, res) => {
     const MAX_STORIES_PER_BAZAR = MAX_STORIES_PER_BAZAR_LIST;
     const MAX_BAZAR_GROUPS = 60;
 
+    const hidden = await blockSvc.getHiddenUserIdsSafe(req.user?.id);
     const stories = await prisma.story.findMany({
-      where: { expiresAt: { gt: new Date() } },
+      where: { expiresAt: { gt: new Date() }, seller: { active: true }, ...(hidden.size && { sellerId: { notIn: [...hidden] } }) },
       orderBy: { createdAt: 'desc' },
       take: MAX_BAZAR_GROUPS * MAX_STORIES_PER_BAZAR,
       include: {
         bazar: { select: { id: true, name: true, slug: true, logoUrl: true } },
-        seller: { select: { id: true, name: true, isPremium: true } },
+        seller: { select: { id: true, name: true, avatarUrl: true, isPremium: true } },
         product: { select: { id: true, name: true, slug: true, price: true } },
         ...(req.user && { views: { where: { userId: req.user.id }, select: { id: true } } })
       }
@@ -46,8 +47,8 @@ const list = async (req, res) => {
 
     const byBazar = new Map();
     for (const s of stories) {
-      const key = s.bazarId || `autor:${s.sellerId}:${s.publisherName}`;
-      if (!byBazar.has(key)) byBazar.set(key, { bazar: s.bazar || { id: key, name: s.publisherName, slug: `autor-${s.sellerId}`, logoUrl: null }, seller: s.seller, stories: [], hasUnseen: false });
+      const key = s.publisherName ? `autor:${s.sellerId}:${s.publisherName}` : s.bazarId;
+      if (!byBazar.has(key)) byBazar.set(key, { bazar: s.publisherName ? { id: key, name: s.publisherName, slug: `autor-${s.sellerId}`, logoUrl: s.seller?.name === s.publisherName ? s.seller?.avatarUrl || null : null } : s.bazar, seller: s.seller, stories: [], hasUnseen: false });
       const group = byBazar.get(key);
       if (group.stories.length >= MAX_STORIES_PER_BAZAR) continue;
       const seen = req.user ? (s.views?.length > 0) : false;
