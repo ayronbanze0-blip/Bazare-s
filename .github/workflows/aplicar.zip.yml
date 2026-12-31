@@ -11,12 +11,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Extrair o zip e fazer commit
+      - name: Sincronizar com o zip e fazer commit
         run: |
-          unzip -o Bazare-s-main.zip
-          rm Bazare-s-main.zip
+          set -euo pipefail
+
+          tmp=$(mktemp -d)
+          unzip -q Bazare-s-main.zip -d "$tmp"
+
+          # zips do GitHub trazem uma pasta Bazare-s-main/ no topo
+          src="$tmp"
+          if [ -d "$tmp/Bazare-s-main" ]; then src="$tmp/Bazare-s-main"; fi
+
+          rsync -a --checksum --delete \
+            --exclude='.git' \
+            --exclude='/.github/' \
+            --exclude='__MACOSX' \
+            "$src"/ ./
+
+          rm -f Bazare-s-main.zip
+
           git config user.name "github-actions"
           git config user.email "github-actions@github.com"
           git add -A
-          git commit -m "Backend v141"
-          git push
+
+          if git diff --cached --quiet; then
+            echo "Sem alterações."
+          else
+            git commit -m "Backend v141"
+            git push
+          fi
