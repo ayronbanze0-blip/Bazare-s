@@ -2324,6 +2324,7 @@ model Event {
   category    String?
   salesEndAt  DateTime?
   ticketTypes Json?
+  imageUrl    String?
   sold        Int      @default(0)
   status      String   @default("PENDENTE")
   createdAt   DateTime @default(now())

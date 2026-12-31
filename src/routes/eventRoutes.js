@@ -12,6 +12,9 @@ const { ok, created, badRequest, forbidden, notFound, conflict, serverError } = 
 const { sanitize } = require('../utils/helpers');
 const logger = require('../utils/logger');
 const audit = require('../services/auditService');
+const fs = require('fs');
+const uploadSvc = require('../services/uploadService');
+const { uploadLimiter } = require('../middleware/rateLimiter');
 const { assinatura } = require('../services/identidadeService');
 
 // Comissão da plataforma por bilhete (%), descontada no repasse ao organizador.
@@ -42,13 +45,18 @@ router.get('/', authenticate, run(async (req, res) => {
   const [events, mine, tickets] = await Promise.all([
     prisma.event.findMany({ where: admin ? { status: 'APROVADO' } : { status: 'APROVADO', startsAt: { gt: new Date() } }, orderBy: { startsAt: 'asc' }, take: 50 }),
     prisma.event.findMany({ where: { organizerId: req.user.id }, orderBy: { createdAt: 'desc' } }),
-    prisma.ticket.findMany({ where: { buyerId: req.user.id, refunded: false }, include: { event: { select: { title: true, startsAt: true, place: true } } }, orderBy: { createdAt: 'desc' } })
+    prisma.ticket.findMany({ where: { buyerId: req.user.id, refunded: false }, include: { event: { select: { id: true, title: true, startsAt: true, place: true, imageUrl: true } } }, orderBy: { createdAt: 'desc' } })
   ]);
   ok(res, { events: admin ? events : await semSuspensos(prisma, events, 'organizerId'), mine, tickets, feePct: FEE_PCT });
 }));
 
-router.post('/', authenticate, run(async (req, res) => {
-  const b = req.body, startsAt = new Date(b.startsAt), ticketTypes = tipos(b.ticketTypes);
+// Em multipart os tipos de bilhete chegam como texto JSON.
+const lerJson = (v) => { if (typeof v !== 'string') return v; try { return JSON.parse(v); } catch { throw erro('Verifica os tipos de bilhete.'); } };
+
+router.post('/', authenticate, uploadLimiter, uploadSvc.upload.single('image'), run(async (req, res) => {
+  // O ficheiro temporário sai sempre, mesmo quando o pedido é recusado.
+  if (req.file) res.on('finish', () => fs.unlink(req.file.path, () => {}));
+  const b = req.body, startsAt = new Date(b.startsAt), ticketTypes = tipos(lerJson(b.ticketTypes));
   // Com tipos, o preço mostrado é o mais baixo e a lotação é a soma.
   const price = ticketTypes ? Math.min(...ticketTypes.map((t) => t.price)) : Math.round(Number(b.price) * 100) / 100;
   const capacity = ticketTypes ? ticketTypes.reduce((s, t) => s + t.capacity, 0) : Math.floor(Number(b.capacity));
@@ -61,7 +69,11 @@ router.post('/', authenticate, run(async (req, res) => {
     if (!(data.salesEndAt > new Date() && data.salesEndAt <= startsAt)) return badRequest(res, 'O fecho das vendas tem de ser antes do início do evento.');
   }
   data.publisherName = await assinatura(req.user.id, b.publishAs);
-  await prisma.event.create({ data });
+  if (!req.file) return badRequest(res, 'Adiciona a imagem do evento.');
+  const enviadas = await uploadSvc.uploadMany([req.file], 'bazares/events');
+  if (!enviadas[0]?.ok) return badRequest(res, enviadas[0]?.error || 'Não foi possível guardar a imagem.');
+  data.imageUrl = enviadas[0].url;
+  await uploadSvc.withUploadCleanup(enviadas, () => prisma.event.create({ data }));
   created(res, {});
 }));
 
