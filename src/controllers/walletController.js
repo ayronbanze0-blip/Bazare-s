@@ -8,6 +8,7 @@ const audit = require('../services/auditService');
 const Sentry = require('../config/sentry');
 const walletService = require('../services/walletService');
 const zumboPay = require('../services/zumboPayService');
+const stk = require('../services/stkReserva');
 const { friendlyGatewayMessage } = require('../services/gatewayErrors');
 const premiumService = require('../services/premiumService');
 const webhookEvents = require('../services/webhookEventService');
@@ -118,39 +119,19 @@ const payCommission = async (req, res) => {
     }
     if (!msisdn) return badRequest(res, 'Indique o número de telefone para o STK push.');
 
-    // Evita disparar dois STK push em paralelo para a mesma contribuição
-    // (ex: duplo clique, ou retry antes do primeiro pedido responder) —
-    // sem isto, ambos os pagamentos poderiam ser confirmados pelo
-    // webhook e a comissão seria creditada duas vezes ao admin.
-    const inFlight = await prisma.commissionPayment.findFirst({
-      where: { bazarId: bazar.id, method: 'ZUMBOPAY', status: 'PROCESSANDO' }
-    });
-    if (inFlight) {
-      const ageMs = Date.now() - new Date(inFlight.createdAt).getTime();
-      if (ageMs < STK_INFLIGHT_EXPIRY_MS) {
-        return badRequest(
-          res,
-          'Já existe um pagamento em processamento para esta contribuição. Aguarde a confirmação, verifique o estado do pagamento anterior, ou cancele-o para tentar de novo.',
-          { pendingPaymentId: inFlight.id }
-        );
-      }
-      // O pedido anterior ultrapassou o tempo limite sem confirmação —
-      // trata-se como abandonado e liberta o guard para uma nova tentativa,
-      // em vez de deixar o utilizador bloqueado indefinidamente.
-      await prisma.commissionPayment.update({
-        where: { id: inFlight.id },
-        data: { status: 'FALHADA', failReason: 'Expirado — sem confirmação do operador dentro do tempo limite.' }
-      });
-      logger.warn(`[Wallet.payCommission] STK push ${inFlight.id} expirado automaticamente (${Math.round(ageMs / 60000)} min sem resposta).`);
-    }
-
+    // Um só STK push em curso por bazar: dois confirmados pelo webhook cobrariam a comissão duas vezes.
     const sourceId = `commission-${bazar.id}-${Date.now()}`;
-    const pending = await prisma.commissionPayment.create({
-      data: {
-        bazarId: bazar.id, sellerId: req.user.id, amount,
-        method: 'ZUMBOPAY', status: 'PROCESSANDO', msisdn
-      }
+    const { emCurso, novo: pending, expirado } = await stk.reservar(prisma, {
+      bloqueio: `commission:${bazar.id}`,
+      prazo: STK_INFLIGHT_EXPIRY_MS,
+      procurar: (tx) => tx.commissionPayment.findFirst({ where: { bazarId: bazar.id, method: 'ZUMBOPAY', status: 'PROCESSANDO' } }),
+      expirar: (tx, row) => tx.commissionPayment.update({ where: { id: row.id }, data: { status: 'FALHADA', failReason: 'Expirado — sem confirmação do operador dentro do tempo limite.' } }),
+      criar: (tx) => tx.commissionPayment.create({ data: { bazarId: bazar.id, sellerId: req.user.id, amount, method: 'ZUMBOPAY', status: 'PROCESSANDO', msisdn } })
     });
+    if (emCurso) {
+      return badRequest(res, 'Já existe um pagamento em processamento para esta contribuição. Aguarde a confirmação, verifique o estado do pagamento anterior, ou cancele-o para tentar de novo.', { pendingPaymentId: emCurso.id });
+    }
+    if (expirado) logger.warn(`[Wallet.payCommission] STK push ${expirado.id} expirado automaticamente.`);
 
     try {
       const chargeResult = await zumboPay.initiateCharge({
@@ -378,7 +359,7 @@ const handleLatePremium = async (subscription, reference, event) => {
         data: { status: 'PAGA', paidAt: new Date(), failReason: null }
       });
       if (claim.count === 0) return null;
-      const end = await premiumService.activateOrExtend(tx, subscription.userId, premiumService.periodFor(subscription.amount));
+      const end = await premiumService.activateOrExtend(tx, subscription.userId, subscription.periodDays || premiumService.periodFor(subscription.amount));
       await tx.premiumSubscription.update({ where: { id: subscription.id }, data: { periodEnd: end, periodStart: new Date() } });
       return end;
     });
@@ -468,7 +449,7 @@ const zumboPayWebhook = async (req, res) => {
           });
           if (claim.count === 0) return null;
 
-          const end = await premiumService.activateOrExtend(tx, subscription.userId, premiumService.periodFor(subscription.amount));
+          const end = await premiumService.activateOrExtend(tx, subscription.userId, subscription.periodDays || premiumService.periodFor(subscription.amount));
           await tx.premiumSubscription.update({
             where: { id: subscription.id },
             data: { periodEnd: end, periodStart: new Date() }

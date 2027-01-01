@@ -20,7 +20,7 @@ const { makeStage } = require('../utils/resilience');
 const stage = makeStage('Products');
 
 const prisma = require('../config/database');
-const { nomePublicacao } = require('../services/identidadeService');
+const { nomePublicacao, empresaDe } = require('../services/identidadeService');
 
 // ─── Marca isFavorite em cada produto de uma lista, numa única query ────
 // Antes disto, listagens (list/featured/related) nunca calculavam
@@ -287,6 +287,7 @@ const create = async (req, res) => {
         bazarId: bazar.id,
         sellerId: req.user.id,
         publisherName,
+        companyId: empresaDe(req.body.publishAs),
         name: sanitize(name),
         slug,
         description: sanitize(description),
@@ -389,7 +390,7 @@ const update = async (req, res) => {
     }
 
     // Sem publishAs a assinatura não muda; «bazar» volta ao nome do bazar.
-    const assinado = req.body.publishAs ? { publisherName: await nomePublicacao(req) } : {};
+    const assinado = req.body.publishAs ? { publisherName: await nomePublicacao(req), companyId: empresaDe(req.body.publishAs) } : {};
 
     const updated = await prisma.product.update({
       where: { id: product.id },

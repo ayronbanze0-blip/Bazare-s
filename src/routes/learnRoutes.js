@@ -6,12 +6,13 @@ const { semSuspensos, estaSuspenso } = require('../utils/suspensos');
 const audit = require('../services/auditService');
 const prisma = require('../config/database');
 const wallet = require('../services/walletService');
+const learn = require('../services/learnService');
 const { authenticate } = require('../middleware/auth');
 const { walletMoneyLimiter } = require('../middleware/rateLimiter');
 const { ok, created, badRequest, forbidden, notFound, conflict, serverError } = require('../utils/response');
 const { sanitize } = require('../utils/helpers');
 const logger = require('../utils/logger');
-const { assinatura } = require('../services/identidadeService');
+const { assinatura, empresaDe } = require('../services/identidadeService');
 
 const FEE_PCT = Number(process.env.LEARN_FEE_PCT) || 6;
 const TIPOS = ['AULA', 'CURSO', 'MENTORIA', 'LIVRO', 'OUTRO'];
@@ -28,10 +29,24 @@ router.get('/', authenticate, run(async (req, res) => {
   const publico = { id: true, sellerId: true, publisherName: true, type: true, title: true, description: true, price: true, seats: true, sold: true, startsAt: true };
   const [items, mine, bought] = await Promise.all([
     prisma.learnItem.findMany({ where: { active: true, OR: [{ startsAt: null }, { startsAt: { gt: new Date() } }] }, select: publico, orderBy: { createdAt: 'desc' }, take: 50 }),
-    prisma.learnItem.findMany({ where: { sellerId: req.user.id }, include: { purchases: { select: { price: true, fee: true } } }, orderBy: { createdAt: 'desc' } }),
+    prisma.learnItem.findMany({ where: { sellerId: req.user.id }, include: { purchases: { select: { price: true, fee: true, releaseAt: true, releasedAt: true } } }, orderBy: { createdAt: 'desc' } }),
     prisma.learnPurchase.findMany({ where: { buyerId: req.user.id }, include: { item: { select: { title: true, content: true, startsAt: true } } }, orderBy: { createdAt: 'desc' } })
   ]);
   ok(res, { items: await semSuspensos(prisma, items, 'sellerId'), mine, bought, feePct: FEE_PCT });
+}));
+
+// Números de cada item do criador: vendas, dinheiro e progresso dos alunos.
+router.get('/analytics', authenticate, run(async (req, res) => {
+  const itens = await prisma.learnItem.findMany({ where: { sellerId: req.user.id }, include: { purchases: { select: { price: true, fee: true, progress: true, createdAt: true } } }, orderBy: { createdAt: 'desc' } });
+  const desde = Date.now() - 30 * 864e5;
+  const soma = (l, f) => Math.round(l.reduce((s, x) => s + f(x), 0) * 100) / 100;
+  ok(res, { items: itens.map((i) => {
+    const p = i.purchases, n = p.length;
+    return { id: i.id, title: i.title, active: i.active, sales: n, sales30: p.filter((x) => new Date(x.createdAt).getTime() >= desde).length,
+      gross: soma(p, (x) => x.price), fees: soma(p, (x) => x.fee), net: soma(p, (x) => x.price - x.fee),
+      avgProgress: n ? Math.round(p.reduce((s, x) => s + (x.progress || 0), 0) / n) : 0,
+      completed: p.filter((x) => x.progress === 100).length, started: p.filter((x) => x.progress > 0).length, seats: i.seats };
+  }) });
 }));
 
 router.post('/', authenticate, run(async (req, res) => {
@@ -42,6 +57,7 @@ router.post('/', authenticate, run(async (req, res) => {
   if (!TIPOS.includes(data.type) || !data.title || !data.description || !data.content || !(price >= 0 && price <= 100000) || (seats !== null && !(seats > 0)) || (startsAt && !(startsAt > new Date()))) return badRequest(res, 'Verifica os campos.');
   if (b.direitos !== true) return badRequest(res, 'Confirma que tens os direitos sobre o conteúdo.');
   data.publisherName = await assinatura(req.user.id, b.publishAs);
+  data.companyId = empresaDe(b.publishAs);
   await prisma.learnItem.create({ data });
   created(res, {});
 }));
@@ -51,20 +67,8 @@ router.post('/:id/buy', authenticate, walletMoneyLimiter, run(async (req, res) =
   if (!i) return notFound(res);
   if (i.sellerId === req.user.id) return badRequest(res, 'Não podes comprar o teu próprio item.');
   if (await estaSuspenso(prisma, i.sellerId)) return badRequest(res, 'Esgotado ou indisponível.');
-  const admin = await wallet.getPlatformAdmin(prisma);
-  const fee = Math.round(i.price * FEE_PCT) / 100;
-  const net = Math.round((i.price - fee) * 100) / 100;
-  await prisma.$transaction(async (tx) => {
-    const c = await tx.learnItem.updateMany({ where: { id: i.id, active: true, price: i.price, AND: [{ OR: [{ startsAt: null }, { startsAt: { gt: new Date() } }] }, ...(i.seats ? [{ sold: { lt: i.seats } }] : [])] }, data: { sold: { increment: 1 } } });
-    if (!c.count) throw Object.assign(new Error('Esgotado ou indisponível.'), { user: true });
-    const p = await tx.learnPurchase.create({ data: { itemId: i.id, buyerId: req.user.id, price: i.price, fee } });
-    if (i.price <= 0) return;
-    const ref = { referenceType: 'LEARN', referenceId: p.id };
-    await wallet.debit(tx, { ...ref, amount: i.price, userId: req.user.id, type: 'PAGAMENTO_COMPRA', description: `Soko Learn: ${i.title}` });
-    if (net > 0) await wallet.credit(tx, { ...ref, amount: net, userId: i.sellerId, type: 'RECEBIMENTO_VENDA', description: `Venda Soko Learn: ${i.title}` });
-    if (fee > 0) await wallet.credit(tx, { ...ref, amount: fee, userId: admin.id, type: 'CREDITO_COMISSAO', description: `Comissão Soko Learn: ${i.title}` });
-  });
-  Promise.resolve(notif.push(i.sellerId, { type: 'ORDER', title: 'Nova inscrição no Soko Learn', message: i.title, link: '/aprender' })).catch((e) => logger.warn(`[Learn.notif] ${e.message}`));
+  await learn.comprar(prisma, i, req.user.id, FEE_PCT);
+  Promise.resolve(notif.push(i.sellerId, { type: 'ORDER', title: 'Nova inscrição no Soko Learn', message: i.title, link: '/aprender', email: true })).catch((e) => logger.warn(`[Learn.notif] ${e.message}`));
   created(res, {});
 }));
 
@@ -84,21 +88,9 @@ router.post('/purchases/:id/refund', authenticate, walletMoneyLimiter, run(async
   const p = await prisma.learnPurchase.findUnique({ where: { id: req.params.id }, include: { item: true } });
   if (!p) return notFound(res);
   if (p.item.sellerId !== req.user.id && req.user.role !== 'ADMIN') return forbidden(res);
-  const admin = await wallet.getPlatformAdmin(prisma);
-  const net = Math.round((p.price - p.fee) * 100) / 100;
-  await prisma.$transaction(async (tx) => {
-    // Apagar primeiro: dois toques não reembolsam duas vezes.
-    const r = await tx.learnPurchase.deleteMany({ where: { id: p.id } });
-    if (!r.count) throw Object.assign(new Error('Esta compra já foi reembolsada.'), { user: true });
-    await tx.learnItem.update({ where: { id: p.itemId }, data: { sold: { decrement: 1 } } });
-    if (p.price <= 0) return;
-    const ref = { referenceType: 'LEARN', referenceId: p.id };
-    if (net > 0) await wallet.debit(tx, { ...ref, amount: net, userId: p.item.sellerId, type: 'PAGAMENTO_COMPRA', description: `Reembolso Soko Learn: ${p.item.title}` });
-    if (p.fee > 0) await wallet.debit(tx, { ...ref, amount: p.fee, userId: admin.id, type: 'DEBITO_COMISSAO', description: `Comissão devolvida: ${p.item.title}` });
-    await wallet.credit(tx, { ...ref, amount: p.price, userId: p.buyerId, type: 'REEMBOLSO_COMPRA', description: `Reembolso Soko Learn: ${p.item.title}` });
-  });
+  await learn.reembolsar(prisma, p);
   audit.record(req, 'LEARN_REFUND', { entity: 'LearnPurchase', entityId: p.id });
-  Promise.resolve(notif.push(p.buyerId, { type: 'ORDER', title: 'Reembolso no Soko Learn', message: p.item.title, link: '/carteira' })).catch(() => {});
+  Promise.resolve(notif.push(p.buyerId, { type: 'ORDER', title: 'Reembolso no Soko Learn', message: p.item.title, link: '/carteira', email: true })).catch(() => {});
   ok(res);
 }));
 

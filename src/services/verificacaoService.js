@@ -5,7 +5,7 @@
 const MINUTOS = Number(process.env.VERIFICATION_MINUTES) || 10;
 
 async function atribuirSelos(db, notif, { userId, agora = Date.now() } = {}) {
-  const pagos = { active: true, verifiedSeller: false, verificationRequestedAt: { lte: new Date(agora - MINUTOS * 60000) } };
+  const pagos = { active: true, verifiedSeller: false, verificationSuspendedAt: null, verificationRequestedAt: { lte: new Date(agora - MINUTOS * 60000) } };
   const lista = await db.user.findMany({ where: { ...pagos, ...(userId && { id: userId }) }, select: { id: true }, take: 100 });
   let n = 0;
   for (const u of lista) {

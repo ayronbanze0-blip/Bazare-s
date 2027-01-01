@@ -7,6 +7,8 @@ const notifSvc = require('../services/notificationService');
 const logger = require('../utils/logger');
 const audit = require('../services/auditService');
 const premiumService = require('../services/premiumService');
+const precos = require('../services/precoService');
+const stk = require('../services/stkReserva');
 const zumboPay = require('../services/zumboPayService');
 
 const prisma = require('../config/database');
@@ -30,13 +32,14 @@ const myStatus = async (req, res) => {
     if (!user) return notFound(res);
 
     user = await premiumService.downgradeIfExpired(prisma, user);
+    const mensal = await precos.valor('premium', prisma);
 
     return ok(res, {
       isPremium: premiumService.isActive(user),
       premiumSince: user.premiumSince,
       premiumExpiresAt: user.premiumExpiresAt,
-      price: premiumService.PREMIUM_PRICE_MT,
-      annualPrice: premiumService.PREMIUM_ANNUAL_PRICE_MT,
+      price: mensal,
+      annualPrice: mensal * 10,
       feeRate: premiumService.PREMIUM_FEE_RATE
     });
   } catch (err) {
@@ -55,33 +58,24 @@ const subscribe = async (req, res) => {
       return badRequest(res, 'Pagamento automático via M-Pesa/e-Mola ainda não está disponível. Tente novamente mais tarde ou contacte o suporte.');
     }
 
-    // Evita disparar dois STK push em paralelo para a mesma subscrição —
-    // sem isto, o webhook podia confirmar ambos e estender o período
-    // duas vezes.
-    const inFlight = await prisma.premiumSubscription.findFirst({
-      where: { userId: req.user.id, status: 'PROCESSANDO' }
-    });
-    if (inFlight) {
-      const ageMs = Date.now() - new Date(inFlight.createdAt).getTime();
-      if (ageMs < STK_INFLIGHT_EXPIRY_MS) {
-        return badRequest(
-          res,
-          'Já existe um pagamento Premium em processamento. Aguarde a confirmação ou cancele-o para tentar de novo.',
-          { pendingSubscriptionId: inFlight.id }
-        );
-      }
-      await prisma.premiumSubscription.update({
-        where: { id: inFlight.id },
-        data: { status: 'FALHADA', failReason: 'Expirado — sem confirmação do operador dentro do tempo limite.' }
-      });
-      logger.warn(`[Premium.subscribe] STK push ${inFlight.id} expirado automaticamente (${Math.round(ageMs / 60000)} min sem resposta).`);
-    }
-
-    const amount = req.body.plan === 'anual' ? premiumService.PREMIUM_ANNUAL_PRICE_MT : premiumService.PREMIUM_PRICE_MT;
+    const anual = req.body.plan === 'anual';
+    const mensal = await precos.valor('premium', prisma);
+    const amount = anual ? mensal * 10 : mensal;
+    if (precos.mudou(req.body.preco, amount)) return res.status(409).json({ success: false, message: 'O preço mudou. Actualize a página e confirme de novo.' });
     const sourceId = `premium-${req.user.id}-${Date.now()}`;
-    const pending = await prisma.premiumSubscription.create({
-      data: { userId: req.user.id, amount, status: 'PROCESSANDO', msisdn }
+
+    // Um só STK push em curso: sem isto o webhook podia confirmar dois e cobrar o período duas vezes.
+    const { emCurso, novo: pending, expirado } = await stk.reservar(prisma, {
+      bloqueio: `premium:${req.user.id}`,
+      prazo: STK_INFLIGHT_EXPIRY_MS,
+      procurar: (tx) => tx.premiumSubscription.findFirst({ where: { userId: req.user.id, status: 'PROCESSANDO' } }),
+      expirar: (tx, row) => tx.premiumSubscription.update({ where: { id: row.id }, data: { status: 'FALHADA', failReason: 'Expirado — sem confirmação do operador dentro do tempo limite.' } }),
+      criar: (tx) => tx.premiumSubscription.create({ data: { userId: req.user.id, amount, status: 'PROCESSANDO', msisdn, periodDays: anual ? 365 : premiumService.PREMIUM_PERIOD_DAYS } })
     });
+    if (emCurso) {
+      return badRequest(res, 'Já existe um pagamento Premium em processamento. Aguarde a confirmação ou cancele-o para tentar de novo.', { pendingSubscriptionId: emCurso.id });
+    }
+    if (expirado) logger.warn(`[Premium.subscribe] STK push ${expirado.id} expirado automaticamente.`);
 
     try {
       const chargeResult = await zumboPay.initiateCharge({

@@ -382,10 +382,10 @@ const resolveReport = async (req, res) => {
     if (req.body.remover === true) {
       const antes = await prisma.report.findUnique({ where: { id: req.params.id } });
       if (!antes) return notFound(res, 'Denúncia não encontrada.');
-      removido = await moderacao.remover(prisma, antes);
+      removido = await moderacao.removerComRegisto(prisma, antes);
       if (!removido) return badRequest(res, 'Este conteúdo já não existe ou não pode ser removido aqui.');
       audit.record(req, 'ADMIN_CONTENT_REMOVE', { entity: antes.type, entityId: antes.targetId, oldValue: removido.copia });
-      notifSvc.push(removido.donoId, { type: 'WARNING', title: 'Conteúdo removido', message: 'Um conteúdo seu foi removido por violar as regras. Pode contestar no suporte.', link: '/suporte' });
+      notifSvc.push(removido.donoId, { type: 'WARNING', title: 'Conteúdo removido', message: 'Um conteúdo seu foi removido por violar as regras. Pode recorrer durante 30 dias.', link: '/recursos' });
     }
 
     const report = await prisma.report.update({

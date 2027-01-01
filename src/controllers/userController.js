@@ -177,7 +177,7 @@ const publicProfile = async (req, res) => {
     const user = await prisma.user.findUnique({
       where: { id: req.params.id, active: true },
       select: {
-        id: true, name: true, bio: true, avatarUrl: true, coverUrl: true,
+        id: true, name: true, username: true, bio: true, avatarUrl: true, coverUrl: true,
         role: true, rating: true, ratingCount: true, verifiedSeller: true,
         isPremium: true,
         thumbsUp: true, thumbsDown: true,

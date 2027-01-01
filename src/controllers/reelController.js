@@ -2,7 +2,7 @@
 
 const notifSvc = require('../services/notificationService');
 const blockSvc = require('../services/blockService');
-const { nomePublicacao } = require('../services/identidadeService');
+const { nomePublicacao, empresaDe } = require('../services/identidadeService');
 const { MAX_IMAGES_PER_POST } = require('../config/uploadLimits');
 
 const fs = require('fs');
@@ -184,6 +184,7 @@ const create = async (req, res) => {
         sellerId: req.user.id,
         videoUrl, videoPublicId, imageUrl, imagePublicId,
         publisherName,
+        companyId: empresaDe(req.body.publishAs),
         thumbnailUrl, thumbnailPublicId, videoDurationSec,
         text,
         productId

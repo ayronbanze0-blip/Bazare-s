@@ -480,7 +480,7 @@ const reviewPending = async (req, res) => {
     const aprovar = req.params.accao === 'approve';
     await prisma.$transaction(async (tx) => {
       await tx.communityPendingPost.delete({ where: { id: p.id } });
-      if (aprovar) await tx.communityPost.create({ data: { communityId: c.id, authorId: p.authorId, text: p.text, images: { create: p.images.map((i, order) => ({ url: i.url, publicId: i.publicId, order })) } } });
+      if (aprovar) await tx.communityPost.create({ data: { communityId: c.id, authorId: p.authorId, text: p.text, publisherName: p.publisherName, companyId: p.companyId, images: { create: p.images.map((i, order) => ({ url: i.url, publicId: i.publicId, order })) } } });
     });
     if (!aprovar) await Promise.allSettled(p.images.map((i) => uploadSvc.deleteFromCloud(i.publicId)));
     return ok(res, {});
@@ -536,15 +536,23 @@ const createPost = async (req, res) => {
       if (n >= 1 && n <= 8) backgroundId = n;
     }
 
+    // «Publicar como»: o nome vem do servidor; o autor continua a ser a conta (moderação e bloqueios).
+    const publishAs = req.body.publishAs === 'pessoa' ? null : req.body.publishAs;
+    const { assinatura, empresaDe } = require('../services/identidadeService'); // só quando se publica
+    let publisherName = null;
+    try { publisherName = await assinatura(req.user.id, publishAs); }
+    catch (e) { if (e.user) return badRequest(res, e.message); throw e; }
+    const identidade = { publisherName, companyId: empresaDe(publishAs) };
+
     if (community.requirePostApproval && !(await eStaff(community, req.user))) {
       const up = hasImages ? (await uploadSvc.uploadMany(req.files, 'bazares/communities/posts')).filter((r) => r.ok) : [];
       if (hasImages && !up.length) return badRequest(res, 'Não foi possível carregar as fotos.');
-      await prisma.communityPendingPost.create({ data: { communityId: community.id, authorId: req.user.id, text, images: up.map((r) => ({ url: r.url, publicId: r.publicId })) } });
+      await prisma.communityPendingPost.create({ data: { ...identidade, communityId: community.id, authorId: req.user.id, text, images: up.map((r) => ({ url: r.url, publicId: r.publicId })) } });
       return created(res, { pending: true }, 'Enviado para aprovação.');
     }
 
     const post = await prisma.communityPost.create({
-      data: { communityId: community.id, authorId: req.user.id, text, backgroundId }
+      data: { communityId: community.id, authorId: req.user.id, text, backgroundId, ...identidade }
     });
 
     let imageUploadErrors = [];

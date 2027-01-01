@@ -11,6 +11,8 @@ datasource db {
 // USERS
 // ─────────────────────────────────────────────
 model User {
+  verificationSuspendedAt DateTime?
+  verificationSuspendedReason String?
   accountType String?
   province    String?
   proUntil          DateTime?
@@ -182,6 +184,9 @@ model User {
   @@index([revendedorId])
   @@index([isPremium])
   @@index([inviteId])
+
+  alertas   Alerta[]
+  coleccoes Coleccao[]
 }
 
 enum Role {
@@ -307,6 +312,7 @@ model Bazar {
 // PRODUCTS
 // ─────────────────────────────────────────────
 model Product {
+  companyId String? // empresa em nome de quem foi publicado
   id             String   @id @default(uuid())
   publisherName String? // nome escolhido em «Publicar como»; vazio = o de sempre
   bazarId        String
@@ -570,6 +576,7 @@ model Mention {
 // sem preço/stock, exclusivo de vendedores Premium)
 // ─────────────────────────────────────────────
 model Announcement {
+  companyId String? // empresa em nome de quem foi publicado
   publisherName String?
   id            String   @id @default(uuid())
   bazarId       String?
@@ -663,6 +670,7 @@ model AnnouncementImage {
 // consultas — as linhas expiradas ficam na tabela mas nunca aparecem.
 // ─────────────────────────────────────────────
 model Story {
+  companyId String? // empresa em nome de quem foi publicado
   publisherName String?
   id            String   @id @default(uuid())
   bazarId       String?
@@ -705,6 +713,7 @@ model Story {
 // ligados a um Produto para permitir "ver produto" a partir do reel.
 // ─────────────────────────────────────────────
 model Reel {
+  companyId String? // empresa em nome de quem foi publicado
   publisherName String?
   id            String   @id @default(uuid())
   bazarId       String?
@@ -1280,6 +1289,8 @@ model CommunityMember {
 }
 
 model CommunityPost {
+  publisherName String?
+  companyId String?
   id           String   @id @default(uuid())
   communityId  String
   community    Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
@@ -1392,6 +1403,8 @@ enum WalletTxType {
   DEBITO_PROMOCAO
   CREDITO_PROMOCAO
   REEMBOLSO_VENDA    // vendedor devolve ao comprador (débito)
+  SERVICO_RETIDO
+  SERVICO_REPASSE
 }
 
 enum WalletTxStatus {
@@ -1549,6 +1562,7 @@ model PremiumSubscription {
   userId           String
   user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   amount           Float
+  periodDays       Int?              // plano pedido: 30 ou 365 dias
   periodStart      DateTime?
   periodEnd        DateTime?
   status           PremiumSubStatus  @default(PROCESSANDO)
@@ -2259,6 +2273,8 @@ model Friendship {
 }
 
 model Job {
+  companyId String?
+  views Int @default(0)
   id           String   @id @default(uuid())
   pedidoId     String   @unique // impede cobrança dupla
   employerId   String
@@ -2295,10 +2311,14 @@ model JobApplication {
   interviewAt   DateTime?
   interviewNote String?
   createdAt   DateTime @default(now())
+  cv          JobCv?
   @@unique([jobId, candidateId])
 }
 
 model Boost {
+  objective String?
+  viewsStart Int?
+  viewsEnd Int?
   id        String   @id @default(uuid())
   pedidoId  String   @unique
   userId    String
@@ -2311,6 +2331,7 @@ model Boost {
 }
 
 model Event {
+  companyId String? // empresa em nome de quem foi publicado
   id          String   @id @default(uuid())
   publisherName String? // nome escolhido em «Publicar como»; vazio = o de sempre
   organizerId String
@@ -2318,6 +2339,7 @@ model Event {
   description String
   place       String
   startsAt    DateTime
+  dateChangedAt DateTime? // última mudança de data: dá direito a reembolso a quem comprou antes
   price       Float
   capacity    Int
   maxPerBuyer Int?
@@ -2351,6 +2373,7 @@ model Ticket {
 }
 
 model LearnItem {
+  companyId String? // empresa em nome de quem foi publicado
   id          String    @id @default(uuid())
   publisherName String? // nome escolhido em «Publicar como»; vazio = o de sempre
   sellerId    String
@@ -2377,12 +2400,22 @@ model LearnPurchase {
   fee       Float
   progress    Int       @default(0)
   completedAt DateTime?
+  releaseAt   DateTime? // pagamento retido até esta data; vazio = pago logo
+  releasedAt  DateTime?
   createdAt DateTime  @default(now())
   @@unique([itemId, buyerId])
   @@index([buyerId])
+  @@index([releasedAt, releaseAt])
 }
 
 model AdCampaign {
+  billing String @default("DIA")
+  unitPrice Float @default(0)
+  budget Float?
+  dailyBudget Float?
+  spent Float @default(0)
+  invalidClicks Int @default(0)
+  companyId String? // empresa em nome de quem foi publicado
   advertiserName String?
   zone      String?
   id        String    @id @default(uuid())
@@ -2413,6 +2446,7 @@ model AlertaVaga {
 
 // Visualizações e cliques de cada anúncio por dia (hora de Maputo), para o gráfico do painel.
 model AdDaily {
+  spent Float @default(0)
   adId   String
   day    String
   views  Int    @default(0)
@@ -2441,6 +2475,13 @@ model ProductDetail {
 
 // Pedidos de reserva e orçamento de serviços (não movem dinheiro).
 model ServiceRequest {
+  payStatus String?
+  paidAmount Float @default(0)
+  feeAmount Float @default(0)
+  paidAt DateTime?
+  releasedAt DateTime?
+  concludedAt DateTime?
+  disputeReason String?
   id         String    @id @default(uuid())
   serviceId  String
   clientId   String
@@ -2530,6 +2571,7 @@ model TalentProfile {
 
 // Serviço é uma entidade própria: sem stock, carrinho nem encomenda.
 model Service {
+  companyId String? // empresa em nome de quem foi publicado
   category    String?
   zone        String?
   id            String    @id @default(uuid())
@@ -2576,6 +2618,8 @@ model CommunityBan {
 }
 
 model CommunityPendingPost {
+  publisherName String?
+  companyId String?
   id          String   @id @default(uuid())
   communityId String
   authorId    String
@@ -2593,4 +2637,100 @@ model CommunityProduct {
   createdAt   DateTime @default(now())
 
   @@id([communityId, productId])
+}
+
+// CV em PDF, guardado em privado (sem URL pública).
+model JobCv {
+  applicationId String         @id
+  application   JobApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  data          Bytes
+  createdAt     DateTime       @default(now())
+}
+
+model PlatformSetting {
+  key       String   @id
+  value     Float
+  updatedAt DateTime @updatedAt
+}
+
+model AdAccount {
+  userId       String @id
+  monthlyLimit Float?
+}
+
+model Alerta {
+  id           String   @id @default(uuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tipo         String
+  chave        String
+  productId    String?
+  termo        String?
+  preco        Float?
+  verificadoEm DateTime @default(now())
+  createdAt    DateTime @default(now())
+
+  @@unique([userId, tipo, chave])
+  @@index([verificadoEm])
+}
+
+model Coleccao {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  nome      String
+  itens     Json
+  codigo    String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, nome])
+}
+
+// Disputas de bilhetes, cursos e anúncios (as encomendas usam OrderDispute).
+model ModuleDispute {
+  id         String    @id @default(uuid())
+  type       String    // TICKET | LEARN | AD
+  refId      String
+  userId     String
+  titulo     String
+  valor      Float
+  reason     String
+  status     String    @default("ABERTA") // ABERTA | ACEITE | RECUSADA
+  resolution String?
+  refunded   Float?
+  createdAt  DateTime  @default(now())
+  resolvedAt DateTime?
+
+  @@unique([type, refId, userId])
+  @@index([status, createdAt])
+  @@index([userId])
+}
+
+// Conteúdo retirado pela moderação, com o necessário para repor após recurso.
+model ContentRemoval {
+  id         String    @id @default(uuid())
+  userId     String
+  type       String
+  targetId   String
+  excerto    String
+  snapshot   Json
+  status     String    @default("REMOVIDO") // REMOVIDO | RECURSO | REPOSTO | MANTIDO
+  appeal     String?
+  createdAt  DateTime  @default(now())
+  resolvedAt DateTime?
+
+  @@index([userId, createdAt])
+  @@index([status])
+}
+
+// Chave de repetição do POST /orders: o mesmo envio não cria encomendas duas vezes.
+model CheckoutRequest {
+  userId      String
+  key         String
+  fingerprint String
+  orderIds    String[]
+  createdAt   DateTime @default(now())
+
+  @@id([userId, key])
 }

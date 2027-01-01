@@ -1,7 +1,7 @@
 'use strict';
 
 const notifSvc = require('../services/notificationService');
-const { nomePublicacao } = require('../services/identidadeService');
+const { nomePublicacao, empresaDe } = require('../services/identidadeService');
 const { MAX_IMAGES_PER_POST } = require('../config/uploadLimits');
 
 const { ok, created, notFound, forbidden, serverError, badRequest } = require('../utils/response');
@@ -124,7 +124,7 @@ const create = async (req, res) => {
     const publisherName = await nomePublicacao(req);
     const announcement = await prisma.announcement.create({
       // Com assinatura pessoal ou de empresa, a publicação não fica presa ao bazar.
-      data: { bazarId: publisherName ? null : bazar.id, sellerId: req.user.id, text, productId, backgroundId, publisherName }
+      data: { bazarId: publisherName ? null : bazar.id, sellerId: req.user.id, text, productId, backgroundId, publisherName, companyId: empresaDe(req.body.publishAs) }
     });
 
     if (pollPayload) {

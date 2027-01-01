@@ -25,7 +25,7 @@ async function impedimentos(db, userId) {
     db.adCampaign.count({ where: { ownerId: userId, status: 'PENDENTE' } }),
     // Eventos meus com bilhetes por cumprir ou com dinheiro por repassar.
     db.ticket.count({ where: { refunded: false, event: { organizerId: userId, status: 'APROVADO', OR: [{ startsAt: { gt: agora } }, { price: { gt: 0 } }] } } }),
-    db.learnPurchase.count({ where: { price: { gt: 0 }, item: { sellerId: userId, startsAt: { gt: agora } } } }),
+    db.learnPurchase.count({ where: { price: { gt: 0 }, item: { sellerId: userId }, OR: [{ item: { startsAt: { gt: agora } } }, { releaseAt: { not: null }, releasedAt: null }] } }),
   ]);
 
   juntar('COMUNIDADES', comunidades, `${comunidades} comunidade(s) suas têm membros. Passe-as a outra pessoa ou apague-as.`, '/comunidades');
@@ -35,9 +35,16 @@ async function impedimentos(db, userId) {
   juntar('DISPUTAS', disputas, `${disputas} disputa(s) em aberto.`, '/encomendas');
   juntar('PARCELAS', parcelas, `${parcelas} plano(s) de parcelas por liquidar.`, '/carteira');
   juntar('SERVICOS', servicos, `${servicos} serviço(s) confirmado(s) por concluir ou cancelar.`, '/business?folha=pedidos');
+  const [emCurso, retidos] = await Promise.all([
+    db.adCampaign.count({ where: { ownerId: userId, billing: { not: 'DIA' }, status: { in: ['APROVADA', 'PAUSADA'] } } }),
+    db.serviceRequest.count({ where: { OR: [{ clientId: userId }, { providerId: userId }], payStatus: { in: ['RETIDO', 'CONTESTADO'] } } }),
+  ]);
+  juntar('ANUNCIOS_EM_CURSO', emCurso, `${emCurso} campanha(s) por clique ou visualizações em curso. Encerre para receber o que sobrar.`, '/ads');
+  juntar('SERVICOS_PAGOS', retidos, `${retidos} serviço(s) com dinheiro retido.`, '/business?folha=pedidos');
   juntar('ANUNCIOS', anuncios, `${anuncios} campanha(s) paga(s) à espera de análise. Cancele para receber o valor.`, '/ads');
   juntar('BILHETES', bilhetes, `${bilhetes} bilhete(s) dos seus eventos por cumprir ou repassar.`, '/eventos');
-  juntar('LEARN', aulas, `${aulas} inscrição(ões) pagas em aulas suas que ainda não começaram. Reembolse primeiro.`, '/aprender');
+  juntar('DISPUTA_MODULO', await db.moduleDispute.count({ where: { userId, status: 'ABERTA' } }), 'Tem disputas de pagamentos por resolver.', '/carteira');
+  juntar('LEARN', aulas, `${aulas} inscrição(ões) pagas em aulas suas por dar ou com dinheiro por repassar.`, '/aprender');
   return out;
 }
 

@@ -1,0 +1,37 @@
+ALTER TYPE "WalletTxType" ADD VALUE IF NOT EXISTS 'SERVICO_RETIDO';
+ALTER TYPE "WalletTxType" ADD VALUE IF NOT EXISTS 'SERVICO_REPASSE';
+ALTER TABLE "Product" ADD COLUMN "companyId" TEXT;
+ALTER TABLE "Announcement" ADD COLUMN "companyId" TEXT;
+ALTER TABLE "Story" ADD COLUMN "companyId" TEXT;
+ALTER TABLE "Reel" ADD COLUMN "companyId" TEXT;
+ALTER TABLE "Event" ADD COLUMN "companyId" TEXT;
+ALTER TABLE "LearnItem" ADD COLUMN "companyId" TEXT;
+ALTER TABLE "Service" ADD COLUMN "companyId" TEXT;
+ALTER TABLE "CommunityPost" ADD COLUMN "publisherName" TEXT, ADD COLUMN "companyId" TEXT;
+ALTER TABLE "CommunityPendingPost" ADD COLUMN "publisherName" TEXT, ADD COLUMN "companyId" TEXT;
+ALTER TABLE "Job" ADD COLUMN "companyId" TEXT, ADD COLUMN "views" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "User" ADD COLUMN "verificationSuspendedAt" TIMESTAMP(3), ADD COLUMN "verificationSuspendedReason" TEXT;
+ALTER TABLE "AdCampaign" ADD COLUMN "companyId" TEXT, ADD COLUMN "billing" TEXT NOT NULL DEFAULT 'DIA', ADD COLUMN "unitPrice" DOUBLE PRECISION NOT NULL DEFAULT 0, ADD COLUMN "budget" DOUBLE PRECISION, ADD COLUMN "dailyBudget" DOUBLE PRECISION, ADD COLUMN "spent" DOUBLE PRECISION NOT NULL DEFAULT 0, ADD COLUMN "invalidClicks" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "AdDaily" ADD COLUMN "spent" DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE "Boost" ADD COLUMN "objective" TEXT, ADD COLUMN "viewsStart" INTEGER, ADD COLUMN "viewsEnd" INTEGER;
+ALTER TABLE "ServiceRequest" ADD COLUMN "payStatus" TEXT, ADD COLUMN "paidAmount" DOUBLE PRECISION NOT NULL DEFAULT 0, ADD COLUMN "feeAmount" DOUBLE PRECISION NOT NULL DEFAULT 0, ADD COLUMN "paidAt" TIMESTAMP(3), ADD COLUMN "releasedAt" TIMESTAMP(3), ADD COLUMN "concludedAt" TIMESTAMP(3), ADD COLUMN "disputeReason" TEXT;
+CREATE TABLE "PlatformSetting" (
+  "key" TEXT NOT NULL,
+  "value" DOUBLE PRECISION NOT NULL,
+  "updatedAt" TIMESTAMP(3) NOT NULL,
+  CONSTRAINT "PlatformSetting_pkey" PRIMARY KEY ("key")
+);
+CREATE TABLE "AdAccount" (
+  "userId" TEXT NOT NULL,
+  "monthlyLimit" DOUBLE PRECISION,
+  CONSTRAINT "AdAccount_pkey" PRIMARY KEY ("userId")
+);
+
+-- Tabelas novas ficam com ROW LEVEL SECURITY activo (convenção deste projecto).
+ALTER TABLE "PlatformSetting" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "AdAccount" ENABLE ROW LEVEL SECURITY;
+
+-- O plano pedido fica na subscrição: o preço pode mudar antes de o pagamento ser confirmado.
+ALTER TABLE "PremiumSubscription" ADD COLUMN IF NOT EXISTS "periodDays" INTEGER;
+ALTER TABLE "Alerta" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Coleccao" ENABLE ROW LEVEL SECURITY;

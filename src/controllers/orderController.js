@@ -20,6 +20,7 @@ const walletFlow = require('../services/walletFlowService');
 const escrow = require('../services/escrowService');
 const { envEnabled } = require('../config/features');
 const { replyKnown } = require('../utils/appError');
+const repeticao = require('../services/checkoutIdempotency');
 
 const prisma = require('../config/database');
 
@@ -79,7 +80,30 @@ const placeOrder = async (req, res) => {
   const textError = validateOrderText({ buyerName, buyerPhone, address, payment, size, color, notes });
   if (textError) return badRequest(res, textError);
 
+  // Chave de repetição: o mesmo envio (rede lenta, duplo toque, repetição automática) nunca cria duas encomendas.
+  const pedido = repeticao.ler(req, items);
+  if (pedido?.erro) return badRequest(res, pedido.erro);
+  let protegido = false; // falso sem chave, ou enquanto a migração não for aplicada
+
+  // Responde com as encomendas já criadas por este pedido. Devolve false se ainda não existe.
+  const repetido = async () => {
+    const anterior = await repeticao.procurar(prisma, req.user.id, pedido.key);
+    if (!anterior) return false;
+    if (anterior.fingerprint !== pedido.fingerprint) {
+      domainError(res, 409, 'IDEMPOTENCY_KEY_REUSED', 'Este envio já foi usado noutra compra. Actualize a página.');
+      return true;
+    }
+    const orders = await prisma.order.findMany({ where: { id: { in: anterior.orderIds }, buyerId: req.user.id }, include: { items: true } });
+    ok(res, { orders: orders.map(escrow.publicOrder), repetido: true }, 'Este pedido já tinha sido enviado.');
+    return true;
+  };
+
   try {
+    if (pedido) {
+      protegido = await repeticao.disponivel(prisma, req.user.id, pedido.key);
+      if (protegido && await repetido()) return;
+    }
+
     const checkout = await checkoutSvc.buildCheckout({
       buyerId: req.user.id,
       items,
@@ -107,6 +131,9 @@ const placeOrder = async (req, res) => {
     const sellerGroups = {}; // para os alertas de stock (como antes)
 
     await prisma.$transaction(async (tx) => {
+      // Primeiro passo: reservar a chave. Um segundo envio em simultâneo espera aqui e falha.
+      if (protegido) await repeticao.reservar(tx, req.user.id, pedido);
+
       for (const g of checkout.groups) {
         const paymentLabel = mode === 'SEGURA' ? 'Compra segura (dinheiro retido até à entrega)'
           : mode === 'CARTEIRA' ? 'Carteira Bazares'
@@ -183,6 +210,8 @@ const placeOrder = async (req, res) => {
         createdOrders.push(order);
         sellerGroups[g.sellerId] = g;
       }
+
+      if (protegido) await repeticao.concluir(tx, req.user.id, pedido.key, createdOrders.map((o) => o.id));
     }, { timeout: 25000, maxWait: 10000 });
 
     // ── Efeitos secundários (notificações, emails, alertas de stock) ──────────────
@@ -229,6 +258,10 @@ const placeOrder = async (req, res) => {
     logger.info(`[Orders] ${createdOrders.length} order(s) placed by ${req.user.id} (${mode})`);
     return created(res, { orders: createdOrders.map(escrow.publicOrder), checkout: checkoutSvc.publicQuote(checkout) }, mode === 'SEGURA' ? 'Pedido enviado ao vendedor. Só pagas depois de ele aceitar.' : 'Encomenda realizada com sucesso.');
   } catch (err) {
+    // Se o outro envio com a mesma chave já gravou, este erro é só a consequência da repetição.
+    if (protegido) {
+      try { if (await repetido()) return; } catch (e) { logger.warn(`[Orders.placeOrder] repetição: ${e.message}`); }
+    }
     if (err instanceof StockError) return domainError(res, 400, 'PRODUCT_OUT_OF_STOCK', err.message);
     if (replyKnown(res, err)) return;
     logger.error(`[Orders.placeOrder] ${err.message}`, { requestId: req.id, stack: err.stack, code: err.code, name: err.name, userId: req.user && req.user.id });

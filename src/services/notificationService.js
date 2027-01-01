@@ -85,7 +85,7 @@ const decorate = async (list) => {
   }
 };
 
-const push = async (userId, { type = 'INFO', title, message, link = null, category, collapse = false, actorId = null, productId = null }) => {
+const push = async (userId, { type = 'INFO', title, message, link = null, category, collapse = false, actorId = null, productId = null, email = false }) => {
   if (!prismaClient) { logger.warn('[Notif] Prisma not initialized'); return null; }
   try {
     const cat = category || policy.categoryFor(type);
@@ -134,6 +134,13 @@ const push = async (userId, { type = 'INFO', title, message, link = null, catego
     // Firebase estiver indisponível ou não configurada.
     if (policy.allowedPush(prefs, cat)) {
       pushService.sendToUser(prismaClient, userId, { title, body: message, link }).catch(() => {});
+    }
+    // E-mail só quando quem chama pede; respeita as preferências e nunca faz falhar o resto.
+    if (email && policy.allowedEmail(prefs, cat)) {
+      const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+      prismaClient.user.findUnique({ where: { id: userId }, select: { email: true } })
+        .then((u) => u?.email && require('./emailService').sendEmail({ to: u.email, subject: title, html: `<p><b>${esc(title)}</b></p><p>${esc(message)}</p>` }))
+        .catch((e) => logger.warn(`[Notif] e-mail falhou: ${e.message}`));
     }
     return notif;
   } catch (err) {

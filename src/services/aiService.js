@@ -20,7 +20,7 @@ if (!GEMINI_API_KEY) {
 // ─── Chamada base à Gemini API ────────────────────────────────────
 // responseSchema (opcional): força a Gemini a devolver JSON estruturado
 // conforme o schema, evitando parsing frágil de texto livre.
-const callGemini = async ({ prompt, responseSchema = null, timeoutMs = 15000 }) => {
+const callGemini = async ({ prompt, imagens = [], responseSchema = null, timeoutMs = 15000 }) => {
   if (!GEMINI_API_KEY) {
     return { ok: false, error: 'IA indisponível (chave não configurada).' };
   }
@@ -30,7 +30,7 @@ const callGemini = async ({ prompt, responseSchema = null, timeoutMs = 15000 }) 
 
   try {
     const body = {
-      contents: [{ parts: [{ text: prompt }] }],
+      contents: [{ parts: [{ text: prompt }, ...imagens.map((i) => ({ inlineData: i }))] }],
       generationConfig: {
         temperature: 0.4,
         ...(responseSchema && {

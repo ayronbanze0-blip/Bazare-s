@@ -49,8 +49,8 @@ router.get('/public/:ownerId', seguro(async (req, res) => {
   const empresa = await prisma.businessProfile.findFirst({ where: { ownerId, publico: true }, select: PUBLICO });
   if (!empresa || await estaSuspenso(prisma, ownerId)) return notFound(res, 'Empresa não encontrada.');
   const [servicos, vagas, loja] = await Promise.all([
-    prisma.service.findMany({ where: { sellerId: ownerId, publisherName: empresa.nome, active: true }, select: { id: true, name: true, price: true }, take: 20 }),
-    prisma.job.findMany({ where: { employerId: ownerId, company: empresa.nome, status: 'ACTIVA', expiresAt: { gt: new Date() } }, select: { id: true, title: true, zone: true }, take: 20 }),
+    prisma.service.findMany({ where: { active: true, OR: [{ companyId: ownerId }, { companyId: null, sellerId: ownerId, publisherName: empresa.nome }] }, select: { id: true, name: true, price: true }, take: 20 }),
+    prisma.job.findMany({ where: { status: 'ACTIVA', expiresAt: { gt: new Date() }, OR: [{ companyId: ownerId }, { companyId: null, employerId: ownerId, company: empresa.nome }] }, select: { id: true, title: true, zone: true }, take: 20 }),
     prisma.bazar.findFirst({ where: { sellerId: ownerId, active: true }, select: { slug: true, name: true } }),
   ]);
   ok(res, { empresa, servicos, vagas, loja });
@@ -113,7 +113,13 @@ router.put('/me', authenticate, async (req, res) => {
     const outra = await prisma.businessProfile.findFirst({ where: { nome: { equals: data.nome, mode: 'insensitive' }, ownerId: { not: ownerId } }, select: { ownerId: true } });
     if (outra) return badRequest(res, 'Esse nome comercial já está a ser usado.');
     if (typeof req.body.publico === 'boolean') data.publico = req.body.publico;
-    ok(res, { perfil: await prisma.businessProfile.upsert({ where: { ownerId }, create: { ownerId, ...data }, update: data }) });
+    const perfil = await prisma.businessProfile.upsert({ where: { ownerId }, create: { ownerId, ...data }, update: data });
+    // A empresa mudou de nome: o que foi publicado em nome dela acompanha.
+    await Promise.all([
+      ...['product', 'announcement', 'story', 'reel', 'service', 'event', 'learnItem', 'communityPost'].map((m) => prisma[m].updateMany({ where: { companyId: ownerId, publisherName: { not: data.nome } }, data: { publisherName: data.nome } })),
+      prisma.job.updateMany({ where: { companyId: ownerId, company: { not: data.nome } }, data: { company: data.nome } }),
+    ]).catch((e) => require('../utils/logger').warn(`[Business] renomear publicações: ${e.message}`));
+    ok(res, { perfil });
   } catch (e) { serverError(res); }
 });
 module.exports = router;

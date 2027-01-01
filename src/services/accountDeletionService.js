@@ -10,17 +10,33 @@
 // de verdade — ambos os controllers chamam-na dentro da sua própria
 // transacção.
 //
-// Muitas relações já têm onDelete: Cascade no schema (Bazar→Product→
-// imagens/favoritos/carrinho, PremiumSubscription, SellerThumbVote,
-// RefreshToken, etc.) — não é preciso duplicar essa limpeza aqui.
-// O que TEM de ser tratado manualmente são as relações obrigatórias
-// sem cascade (Order.buyer/seller, Review.seller/buyer,
-// Transaction.seller) e os casos em que apagar tudo cegamente
-// destruiria histórico da OUTRA parte (ex: apagar uma Order apaga
-// também a experiência de compra do outro lado da transacção — por
-// isso limitamo-nos às ordens em que o utilizador é uma das partes,
-// nunca a ordens de terceiros).
+// A linha do utilizador NÃO é apagada: fica anónima e inactiva. Assim as
+// encomendas, avaliações, mensagens e registos de dinheiro continuam a
+// existir para a outra parte (que passa a ver «Conta eliminada»).
+// Tudo o resto que é só desta conta é apagado.
 // ─────────────────────────────────────────────────────────────────
+
+const NOME = 'Conta eliminada';
+
+// Tabelas ligadas à conta que guardam histórico partilhado ou de dinheiro.
+const GUARDAR = new Set(['Chat', 'Message', 'Wallet', 'DepositRequest', 'WithdrawalRequest',
+  'PremiumSubscription', 'MoneyRequest', 'CouponRedemption', 'Coupon', 'Bazar', 'Product']);
+
+// Como a conta já não é apagada, o ON DELETE CASCADE deixa de disparar:
+// lê da própria base quais as tabelas que dependiam dele e limpa-as.
+async function limparDependentes(tx, userId) {
+  const fks = await tx.$queryRaw`
+    SELECT t.relname::text AS tabela, a.attname::text AS coluna
+    FROM pg_constraint c
+    JOIN pg_class t ON t.oid = c.conrelid
+    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+    WHERE c.contype = 'f' AND c.confdeltype = 'c' AND c.confrelid = '"User"'::regclass`;
+  for (const { tabela, coluna } of fks) {
+    if (GUARDAR.has(tabela)) continue;
+    // Nomes vindos do catálogo da base, nunca de quem faz o pedido.
+    await tx.$executeRawUnsafe(`DELETE FROM "${tabela}" WHERE "${coluna}" = $1`, userId);
+  }
+}
 
 async function deleteUserData(tx, userId) {
   await tx.service.deleteMany({ where: { sellerId: userId } });
@@ -36,75 +52,45 @@ async function deleteUserData(tx, userId) {
   await tx.communityBan.deleteMany({ where: { userId } });
   await tx.businessProfile.deleteMany({ where: { ownerId: userId } });
   const bazar = await tx.bazar.findUnique({ where: { sellerId: userId } });
-  const productIds = bazar
-    ? (await tx.product.findMany({ where: { bazarId: bazar.id }, select: { id: true } })).map(p => p.id)
-    : [];
-  const orderIds = (await tx.order.findMany({
-    where: { OR: [{ buyerId: userId }, { sellerId: userId }] },
-    select: { id: true }
-  })).map(o => o.id);
-
-  const chats = await tx.chat.findMany({
-    where: { OR: [{ userAId: userId }, { userBId: userId }] },
-    select: { id: true }
-  });
-  const chatIds = chats.map(c => c.id);
-  if (chatIds.length) await tx.message.deleteMany({ where: { chatId: { in: chatIds } } });
-  await tx.message.deleteMany({ where: { senderId: userId } });
-  if (chatIds.length) await tx.chat.deleteMany({ where: { id: { in: chatIds } } });
 
   await tx.notification.deleteMany({ where: { userId } });
-  await tx.favorite.deleteMany({ where: { userId } });
-  await tx.cartItem.deleteMany({ where: { userId } });
+  await tx.contentRemoval.deleteMany({ where: { userId } });
   // Dados pessoais dos módulos novos (exigem as migrações aplicadas).
-  await tx.serviceRequest.deleteMany({ where: { OR: [{ clientId: userId }, { providerId: userId }] } });
+  await tx.serviceRequest.deleteMany({ where: { OR: [{ clientId: userId }, { providerId: userId }], status: { not: 'CONCLUIDO' } } });
   await tx.customerNote.deleteMany({ where: { OR: [{ sellerId: userId }, { buyerId: userId }] } });
-  await tx.refreshToken.deleteMany({ where: { userId } });
-  await tx.verificationCode.deleteMany({ where: { userId } });
   await tx.loginAttempt.updateMany({ where: { userId }, data: { userId: null } });
-  await tx.report.deleteMany({ where: { OR: [{ reporterId: userId }, { targetUserId: userId }] } });
 
-  // FeedReaction/FeedShare/Comment/CommentLike/SellerThumbVote não têm
-  // relação directa com onDelete definido para o autor em todos os
-  // casos — apagamos explicitamente pelo userId para não deixar
-  // engagement órfão a apontar para uma conta que já não existe.
-  await tx.feedReaction.deleteMany({ where: { userId } }).catch(() => {});
-  await tx.feedShare.deleteMany({ where: { userId } }).catch(() => {});
-  await tx.commentLike.deleteMany({ where: { userId } }).catch(() => {});
-  await tx.comment.deleteMany({ where: { userId } }).catch(() => {});
-  await tx.follow.deleteMany({ where: { userId } }).catch(() => {});
-  await tx.userFollow.deleteMany({ where: { OR: [{ followerId: userId }, { followingId: userId }] } });
-
-  if (orderIds.length) {
-    await tx.review.deleteMany({ where: { orderId: { in: orderIds } } });
-    await tx.transaction.deleteMany({ where: { orderId: { in: orderIds } } });
-    await tx.orderItem.deleteMany({ where: { orderId: { in: orderIds } } });
-    await tx.order.deleteMany({ where: { id: { in: orderIds } } });
-  }
-  await tx.review.deleteMany({ where: { sellerId: userId } });
-
-  if (productIds.length) {
-    await tx.report.deleteMany({ where: { targetProductId: { in: productIds } } });
-    await tx.review.deleteMany({ where: { productId: { in: productIds } } });
-    await tx.favorite.deleteMany({ where: { productId: { in: productIds } } });
-    await tx.cartItem.deleteMany({ where: { productId: { in: productIds } } });
-    await tx.orderItem.deleteMany({ where: { productId: { in: productIds } } });
-    await tx.productImage.deleteMany({ where: { productId: { in: productIds } } });
-    await tx.product.deleteMany({ where: { id: { in: productIds } } });
+  // Produtos que alguém comprou ou avaliou ficam escondidos; os outros saem.
+  const meus = { sellerId: userId };
+  const usados = { OR: [{ orderItems: { some: {} } }, { reviews: { some: {} } }] };
+  const guardados = (await tx.product.findMany({ where: { ...meus, ...usados }, select: { id: true } })).map((p) => p.id);
+  await tx.product.deleteMany({ where: { ...meus, id: { notIn: guardados } } });
+  if (guardados.length) {
+    await tx.product.updateMany({ where: { id: { in: guardados } }, data: { active: false } });
+    await tx.favorite.deleteMany({ where: { productId: { in: guardados } } });
+    await tx.cartItem.deleteMany({ where: { productId: { in: guardados } } });
   }
   if (bazar) {
-    await tx.transaction.deleteMany({ where: { bazarId: bazar.id } });
-    await tx.bazar.delete({ where: { id: bazar.id } });
+    await tx.bazar.update({ where: { id: bazar.id }, data: {
+      active: false, name: NOME, slug: `eliminado-${bazar.id}`, description: '',
+      phone: null, location: null, latitude: null, longitude: null, bannerUrl: null, logoUrl: null,
+      promoTitle: null, promoSubtitle: null,
+    } });
   }
+  await tx.coupon.updateMany({ where: meus, data: { active: false } });
 
-  // Convites de revendedor: só os NÃO usados são apagados — os já
-  // usados ficam (createdById agora aceita NULL no schema, ver
-  // RevendedorInvite.createdBy onDelete: SetNull) para preservar o
-  // histórico de "quem convidou quem", sem bloquear a eliminação.
+  await limparDependentes(tx, userId);
+
   await tx.revendedorInvite.deleteMany({ where: { createdById: userId, used: false } });
   await tx.user.updateMany({ where: { revendedorId: userId }, data: { revendedorId: null } });
 
-  await tx.user.delete({ where: { id: userId } });
+  await tx.user.update({ where: { id: userId }, data: {
+    name: NOME, email: `eliminada-${userId}@eliminada.invalid`, username: null, passwordHash: null,
+    phone: null, location: null, province: null, bio: null, avatarUrl: null, coverUrl: null,
+    provider: null, providerId: null, active: false, verified: false, verifiedSeller: false,
+    isPremium: false, premiumExpiresAt: null, proUntil: null, sokoVerifiedUntil: null,
+    accountType: null, referralSource: null, revendedorId: null,
+  } });
 }
 
 module.exports = { deleteUserData };

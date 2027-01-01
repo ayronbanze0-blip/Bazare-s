@@ -20,7 +20,10 @@ const { scheduleVideoJobRecovery } = require('./jobs/recoverStuckVideoJobs');
 const { scheduleCommerceJobs } = require('./jobs/commerceJobs');
 const { scheduleOrderJobs } = require('./jobs/orderJobs');
 const { scheduleVerificationJob } = require('./jobs/verificacaoJob');
+const { schedulePlanosAFim } = require('./jobs/planosAFimJob');
 const { scheduleTempSweeper } = require('./jobs/tempSweeper');
+const { scheduleAlertas } = require('./services/extrasService');
+const { scheduleLearnRelease } = require('./services/learnService');
 
 const PORT = Number(process.env.PORT) || 3001;
 const prisma = require('./config/database');
@@ -98,12 +101,15 @@ require('./services/webhookDispatchService').init(); // webhooks dos utilizadore
 // ─── Initialize services that need Prisma/Socket.IO ──────────────
 notifSvc.init(prisma, io);
 auditMw.init(prisma);
+scheduleAlertas(prisma, notifSvc.push); // descida de preço e pesquisas guardadas (de hora a hora)
+scheduleLearnRelease(prisma); // repasse do dinheiro das aulas, na data
 scheduleStoryCleanup(prisma);
 schedulePremiumDowngrade(prisma);
 scheduleVideoJobRecovery(prisma);
 scheduleCommerceJobs(); // parcelas (avisos/débito automático/multas), promoções terminadas, limpeza de visualizações
 scheduleTempSweeper(); // apaga uploads/ficheiros temporários esquecidos (>2 h)
 scheduleOrderJobs(); // cancela PENDENTE sem resposta (48h) e confirma EM_ENTREGA parada (3 dias)
+schedulePlanosAFim();
 scheduleVerificationJob(); // selo de conta verificada, 10 min depois de pago
 
 // ─── Database connection check ────────────────────────────────────

@@ -1,21 +1,24 @@
 'use strict';
 
 const router = require('express').Router();
+const receberCv = require('multer')({ storage: require('multer').memoryStorage(), limits: { fileSize: 3 * 1024 * 1024, files: 1 } }).single('cv');
 const { semSuspensos, estaSuspenso } = require('../utils/suspensos');
 const prisma = require('../config/database');
-const { authenticate } = require('../middleware/auth');
+const { authenticate, optionalAuth } = require('../middleware/auth');
 const { ok, created, badRequest, forbidden, notFound, conflict, serverError } = require('../utils/response');
 const { sanitize } = require('../utils/helpers');
 const logger = require('../utils/logger');
 const audit = require('../services/auditService');
 const notif = require('../services/notificationService');
-const { assinatura } = require('../services/identidadeService');
+const { assinatura, empresaDe } = require('../services/identidadeService');
 
 const pro = require('../services/proService');
 const wallet = require('../services/walletService');
 const { walletMoneyLimiter } = require('../middleware/rateLimiter');
-const DESTAQUE = { 3: 100, 7: 200, 15: 350 }; // dias: MT
-const MAX_ACTIVAS = 5; // trava spam, já que publicar é grátis
+const precos = require('../services/precoService');
+const destaque = async () => { const p = await precos.varios(['vaga3', 'vaga7', 'vaga15']); return { 3: p.vaga3, 7: p.vaga7, 15: p.vaga15 }; };
+// Limite de vagas activas: trava spam, já que publicar é grátis.
+const limite = async (userId) => precos.valor((await pro.isPro(prisma, userId)) ? 'vagasPro' : 'vagasGratis');
 const ESTADOS = ['VISTA', 'PRE_SELECIONADA', 'ACEITE', 'RECUSADA'];
 const txt = (v, max) => sanitize(String(v || '')).trim().slice(0, max);
 // Inteiro opcional dentro dos limites; fora deles é recusado.
@@ -45,7 +48,7 @@ router.get('/', run(async (req, res) => {
   const rest = await prisma.job.findMany({ where: { ...where, id: { notIn: top.map((x) => x.id) } }, orderBy: { createdAt: 'desc' }, take: 50 - top.length, select });
   const visiveis = await semSuspensos(prisma, [...top.map((x) => ({ ...x, featured: true })), ...rest], 'employerId');
   // O id do empregador só serve para o filtro; não sai na resposta.
-  ok(res, { jobs: visiveis.map(({ employerId, ...j }) => j), featurePrices: DESTAQUE });
+  ok(res, { jobs: visiveis.map(({ employerId, ...j }) => j), featurePrices: await destaque() });
 }));
 
 // Base de talentos. Estas rotas ficam antes das de «/:id».
@@ -80,7 +83,7 @@ router.post('/:id/pause', authenticate, run(async (req, res) => {
   const pausar = req.body.paused === true;
   if (!pausar) {
     const activas = await prisma.job.count({ where: { employerId: req.user.id, status: 'ACTIVA', expiresAt: { gt: new Date() } } });
-    const max = (await pro.isPro(prisma, req.user.id)) ? 20 : MAX_ACTIVAS;
+    const max = await limite(req.user.id);
     if (activas >= max) return badRequest(res, `Só podes ter ${max} vagas activas.`);
   }
   const r = await prisma.job.updateMany({ where: { id: req.params.id, employerId: req.user.id, status: pausar ? 'ACTIVA' : 'PAUSADA' }, data: { status: pausar ? 'PAUSADA' : 'ACTIVA' } });
@@ -89,12 +92,13 @@ router.post('/:id/pause', authenticate, run(async (req, res) => {
 
 // Destaque pago pela carteira. Candidatar-se continua grátis.
 router.post('/:id/feature', authenticate, walletMoneyLimiter, run(async (req, res) => {
-  const days = Number(req.body.days), amount = DESTAQUE[days], key = txt(req.body.pedidoId, 60);
+  const days = Number(req.body.days), amount = (await destaque())[days], key = txt(req.body.pedidoId, 60);
   if (!amount || !key) return badRequest(res, 'Pacote inválido.');
   const job = await prisma.job.findFirst({ where: { id: req.params.id, employerId: req.user.id, status: 'ACTIVA', expiresAt: { gt: new Date() } } });
   if (!job) return notFound(res, 'Vaga indisponível.');
   const pid = `${req.user.id}:${key}`;
   if (job.featuredPedidoId === pid) return ok(res, { featuredUntil: job.featuredUntil });
+  if (precos.mudou(req.body.preco, amount)) return conflict(res, 'O preço mudou. Actualize a página e confirme o novo valor.');
   const admin = await wallet.getPlatformAdmin(prisma);
   const until = new Date(Math.max(Date.now(), job.featuredUntil?.getTime() || 0) + days * 864e5);
   try {
@@ -116,24 +120,83 @@ router.post('/:id/feature', authenticate, walletMoneyLimiter, run(async (req, re
   ok(res, { featuredUntil: until });
 }));
 
-router.post('/', authenticate, run(async (req, res) => {
-  const b = req.body;
+// Lê e valida o formulário. Um rascunho só precisa do título; para publicar é preciso tudo.
+async function lerVaga(req, b, rascunho) {
   // Com uma identidade escolhida, o nome da empresa vem do servidor.
   const escolhido = await assinatura(req.user.id, b.publishAs, 'recrutar');
-  const data = { pedidoId: `${req.user.id}:${txt(b.pedidoId, 60)}`, employerId: req.user.id, company: escolhido || txt(b.company, 80), title: txt(b.title, 100), description: txt(b.description, 2000), zone: txt(b.zone, 60), contract: txt(b.contract, 40) };
-  if (!b.pedidoId || !data.company || !data.title || !data.description || !data.zone || !data.contract) return badRequest(res, 'Preenche todos os campos.');
-  Object.assign(data, { salaryMin: inteiro(b.salaryMin, 0, 10000000), salaryMax: inteiro(b.salaryMax, 0, 10000000), openings: inteiro(b.openings, 1, 999) });
-  if (data.salaryMin !== null && data.salaryMax !== null && data.salaryMax < data.salaryMin) return badRequest(res, 'O salário máximo é menor que o mínimo.');
+  const data = { company: escolhido || txt(b.company, 80), companyId: empresaDe(b.publishAs), title: txt(b.title, 100), description: txt(b.description, 2000), zone: txt(b.zone, 60), contract: txt(b.contract, 40) };
+  const falta = rascunho ? !data.title : !data.company || !data.title || !data.description || !data.zone || !data.contract;
+  if (falta) throw Object.assign(new Error(rascunho ? 'Dê pelo menos um título ao rascunho.' : 'Preenche todos os campos.'), { user: true });
+  Object.assign(data, { salaryMin: inteiro(b.salaryMin, 0, 10000000), salaryMax: inteiro(b.salaryMax, 0, 10000000), openings: inteiro(b.openings, 1, 999), applyBy: null });
+  if (data.salaryMin !== null && data.salaryMax !== null && data.salaryMax < data.salaryMin) throw Object.assign(new Error('O salário máximo é menor que o mínimo.'), { user: true });
   if (b.applyBy) {
     data.applyBy = new Date(`${String(b.applyBy).slice(0, 10)}T23:59:59+02:00`); // fim do dia em Maputo
-    if (!(data.applyBy > new Date())) return badRequest(res, 'O prazo das candidaturas já passou.');
+    if (!(data.applyBy > new Date()) && !rascunho) throw Object.assign(new Error('O prazo das candidaturas já passou.'), { user: true });
+  }
+  return data;
+}
+const MAX_RASCUNHOS = 10;
+
+router.post('/', authenticate, run(async (req, res) => {
+  const b = req.body, rascunho = b.draft === true;
+  if (!b.pedidoId) return badRequest(res, 'Preenche todos os campos.');
+  const data = { ...(await lerVaga(req, b, rascunho)), pedidoId: `${req.user.id}:${txt(b.pedidoId, 60)}`, employerId: req.user.id };
+  if (rascunho) {
+    if (await prisma.job.count({ where: { employerId: req.user.id, status: 'RASCUNHO' } }) >= MAX_RASCUNHOS) return badRequest(res, `Só pode guardar ${MAX_RASCUNHOS} rascunhos.`);
+    const job = await prisma.job.create({ data: { ...data, status: 'RASCUNHO', expiresAt: new Date() } });
+    return created(res, { id: job.id, draft: true });
   }
   const activas = await prisma.job.count({ where: { employerId: req.user.id, status: 'ACTIVA', expiresAt: { gt: new Date() } } });
-  const max = (await pro.isPro(prisma, req.user.id)) ? 20 : MAX_ACTIVAS;
+  const max = await limite(req.user.id);
   if (activas >= max) return badRequest(res, `Só podes ter ${max} vagas activas.`);
   const job = await prisma.job.create({ data: { ...data, expiresAt: new Date(Date.now() + 30 * 864e5) } });
   require('../services/manoSoko').avisarVaga(job).catch((e) => logger.error(`[ManoSoko] ${e.message}`));
   created(res, { id: job.id });
+}));
+
+// Guardar de novo um rascunho, ou publicá-lo (publish: true).
+router.put('/drafts/:id', authenticate, run(async (req, res) => {
+  const job = await prisma.job.findFirst({ where: { id: req.params.id, employerId: req.user.id, status: 'RASCUNHO' } });
+  if (!job) return notFound(res, 'Rascunho não encontrado.');
+  const publicar = req.body.publish === true;
+  const data = await lerVaga(req, req.body, !publicar);
+  if (publicar) {
+    const activas = await prisma.job.count({ where: { employerId: req.user.id, status: 'ACTIVA', expiresAt: { gt: new Date() } } });
+    const max = await limite(req.user.id);
+    if (activas >= max) return badRequest(res, `Só podes ter ${max} vagas activas.`);
+    Object.assign(data, { status: 'ACTIVA', expiresAt: new Date(Date.now() + 30 * 864e5), createdAt: new Date() });
+  }
+  const r = await prisma.job.updateMany({ where: { id: job.id, status: 'RASCUNHO' }, data });
+  if (!r.count) return conflict(res, 'O rascunho mudou entretanto. Actualiza a página.');
+  if (publicar) require('../services/manoSoko').avisarVaga({ ...job, ...data }).catch((e) => logger.error(`[ManoSoko] ${e.message}`));
+  ok(res, { id: job.id });
+}));
+
+// Contagem de visitas à vaga (sem repetir o mesmo visitante durante 6 horas; o dono não conta).
+const { shouldCount } = require('../utils/dedupWindow');
+router.post('/:id/view', optionalAuth, run(async (req, res) => {
+  if (shouldCount('job-view', req.user?.id || req.ip, req.params.id, 6 * 3600 * 1000)) {
+    await prisma.job.updateMany({ where: { id: req.params.id, status: 'ACTIVA', ...(req.user && { employerId: { not: req.user.id } }) }, data: { views: { increment: 1 } } });
+  }
+  ok(res);
+}));
+
+// CV: só o candidato envia; só ele e o dono da vaga descarregam.
+router.post('/:id/cv', authenticate, (req, res, next) => receberCv(req, res, (e) => (e ? badRequest(res, 'Ficheiro inválido ou maior que 3 MB.') : next())), run(async (req, res) => {
+  if (!req.file || req.file.buffer.subarray(0, 4).toString() !== '%PDF') return badRequest(res, 'O CV tem de ser um PDF.');
+  const c = await prisma.jobApplication.findFirst({ where: { jobId: req.params.id, candidateId: req.user.id, status: { not: 'RETIRADA' } } });
+  if (!c) return notFound(res, 'Candidatura não encontrada.');
+  await prisma.jobCv.upsert({ where: { applicationId: c.id }, create: { applicationId: c.id, data: req.file.buffer }, update: { data: req.file.buffer } });
+  await prisma.jobApplication.update({ where: { id: c.id }, data: { cvUrl: 'anexo' } });
+  ok(res, {});
+}));
+
+router.get('/applications/:appId/cv', authenticate, run(async (req, res) => {
+  const c = await prisma.jobApplication.findUnique({ where: { id: req.params.appId }, include: { job: { select: { employerId: true } }, cv: true } });
+  const dono = c && c.candidateId === req.user.id;
+  if (!c?.cv || !(dono || (c.job.employerId === req.user.id && c.status !== 'RETIRADA'))) return notFound(res, 'CV não disponível.');
+  res.set('Cache-Control', 'no-store');
+  ok(res, { data: Buffer.from(c.cv.data).toString('base64') });
 }));
 
 router.post('/:id/apply', authenticate, run(async (req, res) => {
@@ -205,7 +268,7 @@ router.post('/:id/renew', authenticate, run(async (req, res) => {
   if (!job) return notFound(res, 'Vaga indisponível.');
   if (job.expiresAt.getTime() - Date.now() > 7 * 864e5) return badRequest(res, 'Só pode renovar nos últimos 7 dias.');
   const activas = await prisma.job.count({ where: { employerId: req.user.id, id: { not: job.id }, status: 'ACTIVA', expiresAt: { gt: new Date() } } });
-  const max = (await pro.isPro(prisma, req.user.id)) ? 20 : MAX_ACTIVAS;
+  const max = await limite(req.user.id);
   if (activas >= max) return badRequest(res, `Só podes ter ${max} vagas activas.`);
   const expiresAt = new Date(Date.now() + 30 * 864e5);
   await prisma.job.update({ where: { id: job.id }, data: { status: 'ACTIVA', expiresAt, ...(job.applyBy && job.applyBy <= new Date() && { applyBy: null }) } });

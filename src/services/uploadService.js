@@ -212,7 +212,11 @@ const uploadMany = async (files, folder = 'bazares/products') => {
 
 const deleteFromCloud = async (publicId, resourceType = 'image') => {
   try {
-    await cloudinary.uploader.destroy(publicId, { resource_type: resourceType });
+    // invalidate: tira também a cópia da CDN — sem isto o URL antigo continuava a abrir.
+    const apagar = (tipo) => cloudinary.uploader.destroy(publicId, { resource_type: tipo, invalidate: true });
+    const r = await apagar(resourceType);
+    // Há chamadas que não dizem o tipo: um vídeo pedido como imagem responde «not found».
+    if (r && r.result === 'not found' && resourceType === 'image') await apagar('video');
     return { ok: true };
   } catch (err) {
     logger.error(`[Cloudinary] Delete failed: ${err.message}`);

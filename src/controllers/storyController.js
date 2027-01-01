@@ -1,6 +1,6 @@
 'use strict';
 
-const { nomePublicacao } = require('../services/identidadeService');
+const { nomePublicacao, empresaDe } = require('../services/identidadeService');
 const { MAX_STORIES_PER_BAZAR_LIST } = require('../config/uploadLimits');
 
 const { ok, created, notFound, forbidden, serverError, badRequest } = require('../utils/response');
@@ -146,6 +146,7 @@ const create = async (req, res) => {
       data: {
         bazarId: publisherName ? null : bazar.id,
         publisherName,
+        companyId: empresaDe(req.body.publishAs),
         sellerId: req.user.id,
         imageUrl, imagePublicId, videoUrl, videoPublicId,
         thumbnailUrl, thumbnailPublicId, videoDurationSec,

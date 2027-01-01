@@ -5,7 +5,7 @@ const prisma = require('../config/database');
 const uploadSvc = require('../services/uploadService');
 const aiSvc = require('../services/aiService');
 const audit = require('../services/auditService');
-const { assinatura } = require('../services/identidadeService');
+const { assinatura, empresaDe } = require('../services/identidadeService');
 const { authenticate, optionalAuth } = require('../middleware/auth');
 const { uploadLimiter } = require('../middleware/rateLimiter');
 const { ok, created, badRequest, forbidden, notFound, serverError } = require('../utils/response');
@@ -76,7 +76,7 @@ router.post('/', authenticate, uploadLimiter, uploadSvc.upload.array('images', M
   const publisherName = await assinatura(req.user.id, key === 'bazar' ? null : key);
   const images = await fotos(req.files);
   if (!images.length) return badRequest(res, 'Adiciona pelo menos uma foto do teu trabalho.');
-  const s = await prisma.service.create({ data: { ...data, publisherName, images, sellerId: req.user.id } });
+  const s = await prisma.service.create({ data: { ...data, publisherName, companyId: empresaDe(key), images, sellerId: req.user.id } });
   created(res, { service: s });
 }));
 
@@ -86,7 +86,7 @@ router.put('/:id', authenticate, uploadLimiter, uploadSvc.upload.array('images',
   if (s.sellerId !== req.user.id && req.user.role !== 'ADMIN') return forbidden(res);
   const data = await campos({ ...s, ...req.body });
   const key = req.body.publishAs;
-  if (key) data.publisherName = await assinatura(req.user.id, key === 'bazar' ? null : key);
+  if (key) Object.assign(data, { publisherName: await assinatura(req.user.id, key === 'bazar' ? null : key), companyId: empresaDe(key) });
   const novas = await fotos(req.files);
   if (novas.length) data.images = [...(s.images || []), ...novas].slice(-MAX_FOTOS);
   ok(res, { service: await prisma.service.update({ where: { id: s.id }, data }) });

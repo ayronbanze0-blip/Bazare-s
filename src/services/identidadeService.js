@@ -44,3 +44,7 @@ async function nomePublicacao(req) {
   return quem.nome;
 }
 module.exports.nomePublicacao = nomePublicacao;
+
+// Id da empresa escolhida em «Publicar como» (o dono do perfil). Só usar depois de a assinatura ter sido aceite.
+const empresaDe = (key) => (String(key || '').startsWith('empresa:') ? String(key).slice(8) : null);
+module.exports.empresaDe = empresaDe;
